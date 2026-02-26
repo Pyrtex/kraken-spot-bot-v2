@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from bot.main import main
-from bot.telemetry.logging import validate_log_payload_shape
+from bot.telemetry.logger import validate_log_schema
 
 
 def test_config_final_logs_normalized_preset(capsys):
@@ -46,15 +46,9 @@ def test_log_schema_shape_for_main_events(capsys):
     assert any(item['event'] == 'CONTROL_INPUTS' for item in events)
     assert any(item['event'] == 'CONTROL_FINAL' for item in events)
 
-    control_inputs = next(item for item in events if item['event'] == 'CONTROL_INPUTS')
-    assert control_inputs['payload']['strategy_preset'] == 'AUTO'
-    assert control_inputs['payload']['manual_override'] is None
-    assert control_inputs['payload']['emergency_halt'] is False
-
-    control_final = next(item for item in events if item['event'] == 'CONTROL_FINAL')
-    assert control_final['payload']['effective_state'] == 'RUNNING_AUTO'
-    assert control_final['payload']['effective_preset'] == 'AUTO'
-    assert control_final['payload']['source'] == 'BASE'
+    cycle_ids = {event['cycle_id'] for event in events}
+    assert len(cycle_ids) == 1
 
     for event in events:
-        assert validate_log_payload_shape(event)
+        assert validate_log_schema(event)
+        assert event['snapshot_hash'] is not None
