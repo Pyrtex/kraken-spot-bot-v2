@@ -45,6 +45,8 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "DRY_RUN": ("bool", True),
     "STRICT_CONFIG": ("bool", True),
     "CONTROL_MODE": ("str", "PRESET_ONLY"),
+    "KRAKEN_MAX_RPS": ("int", 2),
+    "KRAKEN_TIMEOUT_SECONDS": ("int", 10),
 }
 
 SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")

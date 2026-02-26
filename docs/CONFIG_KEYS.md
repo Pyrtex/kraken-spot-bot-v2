@@ -23,6 +23,8 @@ Unknown keys are rejected when `STRICT_CONFIG=true` (default).
 - `DRY_RUN` (bool, default `true`)
 - `STRICT_CONFIG` (bool, default `true`)
 - `CONTROL_MODE` (str, default `PRESET_ONLY`)
+- `KRAKEN_MAX_RPS` (int, default `2`)
+- `KRAKEN_TIMEOUT_SECONDS` (int, default `10`)
 
 ## Notes
 

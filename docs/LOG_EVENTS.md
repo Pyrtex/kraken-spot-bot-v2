@@ -43,6 +43,14 @@ No other top-level fields are allowed.
   - payload: `strategy_preset`, `manual_override`, `emergency_halt`
 - `CONTROL_FINAL`
   - payload: `effective_state`, `effective_preset`, `source`
+- `EXCHANGE_CALL`
+  - payload: `endpoint`, `params`, `attempt`
+- `EXCHANGE_RESPONSE`
+  - payload: `endpoint`, `status`, `latency_ms`
+- `EXCHANGE_ERROR`
+  - payload: `endpoint`, `error_type`, `details`, `latency_ms`
+- `EXCHANGE_RETRY`
+  - payload: `endpoint`, `attempt`, `reason`, `backoff_ms`
 
 ## Level control
 
