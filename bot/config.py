@@ -47,6 +47,10 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "CONTROL_MODE": ("str", "PRESET_ONLY"),
     "KRAKEN_MAX_RPS": ("int", 2),
     "KRAKEN_TIMEOUT_SECONDS": ("int", 10),
+    "PRIMARY_TIMEFRAME": ("int", 300),
+    "MTF_TIMEFRAMES": ("list[str]", ["60", "300", "900"]),
+    "MTF_DUE_MARGIN_SECONDS": ("int", 2),
+    "CANDLE_SCHEDULER_MARGIN_SECONDS": ("int", 1),
 }
 
 SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")

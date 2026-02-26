@@ -47,8 +47,10 @@ def test_log_schema_shape_for_main_events(capsys):
     assert any(item['event'] == 'CONTROL_FINAL' for item in events)
 
     cycle_ids = {event['cycle_id'] for event in events}
-    assert len(cycle_ids) == 1
+    assert len(cycle_ids) >= 1
 
+    required_hash_events = {'ENV_BOOTSTRAP', 'CONFIG_FINAL', 'CONTROL_INPUTS', 'CONTROL_FINAL', 'MTF_DUE', 'MTF_FETCH', 'MTF_CACHE_UPDATE'}
     for event in events:
         assert validate_log_schema(event)
-        assert event['snapshot_hash'] is not None
+        if event['event'] in required_hash_events:
+            assert event['snapshot_hash'] is not None

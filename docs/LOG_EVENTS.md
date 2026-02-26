@@ -51,6 +51,12 @@ No other top-level fields are allowed.
   - payload: `endpoint`, `error_type`, `details`, `latency_ms`
 - `EXCHANGE_RETRY`
   - payload: `endpoint`, `attempt`, `reason`, `backoff_ms`
+- `MTF_DUE`
+  - payload: `pair`, `timeframe`, `due_slot`
+- `MTF_FETCH`
+  - payload: `pair`, `timeframe`
+- `MTF_CACHE_UPDATE`
+  - payload: `pair`, `timeframe`, `last_fetch_timestamp`, `has_complete_candle`
 
 ## Level control
 
