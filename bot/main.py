@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from .config import BotConfig, ConfigValidationError
 from .control.runtime import resolve_control
-from .control.presets import preset_to_str
 from .telemetry.logging import configure_logger
 
 
@@ -21,48 +20,48 @@ def main() -> int:
     logger = configure_logger()
 
     try:
-        config = BotConfig.from_sources()
+        config = BotConfig.load()
     except ConfigValidationError as exc:
         _log_event(
             logger,
             "CONFIG_ERROR",
             "unknown",
             {
-                "error": str(exc),
-                "key": "STRATEGY_PRESET",
+                "reason": "config_validation_failed",
+                "details": str(exc),
             },
         )
         return 1
 
-    logger = configure_logger(level=config.log_level)
+    logger = configure_logger(level=config.get("BOT_LOG_LEVEL", "INFO"))
+    environment = str(config.get("BOT_ENV", "dev"))
 
     _log_event(
         logger,
         "ENV_BOOTSTRAP",
-        config.environment,
+        environment,
         {
-            "exchange": config.exchange,
-            "routing_mode": "USD_ONLY",
-            "preset": preset_to_str(config.strategy_preset),
+            "dotenv_loaded": config.meta.dotenv_loaded,
+            "env_path": config.meta.env_path,
+            "overrides_path": config.meta.overrides_path,
+            "strict_config": config.get("STRICT_CONFIG"),
         },
     )
 
     _log_event(
         logger,
         "CONFIG_FINAL",
-        config.environment,
+        environment,
         {
-            "strategy_preset": preset_to_str(config.strategy_preset),
-            "legacy_preset_detected": False,
-            "control_mode": config.control_mode,
+            "effective_config": config.as_dict(redacted=True),
         },
     )
 
-    control = resolve_control(config.strategy_preset)
+    control = resolve_control(config.require("STRATEGY_PRESET"))
     _log_event(
         logger,
         "CONTROL_FINAL",
-        config.environment,
+        environment,
         {
             "state": control.state,
             "strategy_preset": control.strategy_preset,

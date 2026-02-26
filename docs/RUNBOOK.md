@@ -73,6 +73,18 @@ sudo systemctl status kraken-bot-v2
 journalctl -u kraken-bot-v2 -f
 ```
 
+
+### 2.4 Config editing (nano-only)
+
+Edit runtime config on server using nano only:
+
+```bash
+nano /opt/trade-bot-v2/.env
+nano /opt/trade-bot-v2/data/overrides.json
+```
+
+Do not edit code files on the server.
+
 ## 3) Operational policy (strict)
 
 - **No manual code edits on server.**

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .presets import Preset, preset_to_str
+from .presets import parse_preset, preset_to_str
 
 
 @dataclass(frozen=True)
@@ -12,7 +12,8 @@ class ControlDecision:
     source: str
 
 
-def resolve_control(preset: Preset) -> ControlDecision:
+def resolve_control(preset_value: str) -> ControlDecision:
+    preset = parse_preset(preset_value)
     return ControlDecision(
         state="ACTIVE",
         strategy_preset=preset_to_str(preset),

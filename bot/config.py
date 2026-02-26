@@ -1,59 +1,220 @@
 from __future__ import annotations
 
-import os
+import json
 from dataclasses import dataclass
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any
 
-from .control.presets import Preset, is_legacy_token, parse_preset
+from .control.presets import Preset, preset_to_str, parse_preset
+
+try:
+    from dotenv import dotenv_values
+except Exception:  # pragma: no cover - optional dependency
+    dotenv_values = None
 
 
 class ConfigValidationError(ValueError):
     pass
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+ENV_PATH = PROJECT_ROOT / ".env"
+OVERRIDES_PATH = PROJECT_ROOT / "data" / "overrides.json"
+
+
+@dataclass(frozen=True)
+class ConfigMeta:
+    dotenv_loaded: bool
+    env_path: str
+    overrides_path: str
+
+
+SCHEMA: dict[str, tuple[str, Any]] = {
+    "BOT_ENV": ("str", "dev"),
+    "BOT_LOG_LEVEL": ("str", "INFO"),
+    "STRATEGY_PRESET": ("preset", "AUTO"),
+    "USD_ONLY": ("bool", True),
+    "CORE_PAIRS": ("list[str]", ["BTCUSD", "ETHUSD", "SOLUSD", "LINKUSD"]),
+    "DYNAMIC_ROTATION_SIZE": ("int", 4),
+    "DYNAMIC_MIN": ("int", 0),
+    "UNIVERSE_EXCLUDE_PAIRS": ("list[str]", []),
+    "MIN_NOTIONAL_USD": ("float", 20.0),
+    "MAKER_FEE_RATE": ("float", 0.0025),
+    "TAKER_FEE_RATE": ("float", 0.0040),
+    "TELEGRAM_ENABLED": ("bool", False),
+    "DRY_RUN": ("bool", True),
+    "STRICT_CONFIG": ("bool", True),
+    "CONTROL_MODE": ("str", "PRESET_ONLY"),
+}
+
+SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")
+
+
 @dataclass(frozen=True)
 class BotConfig:
-    """Bootstrap-level configuration contract for the bot runtime."""
-
-    environment: str = "dev"
-    exchange: str = "kraken"
-    base_currency: str = "USD"
-    quote_currency: str = "BTC"
-    log_level: str = "INFO"
-    strategy_preset: Preset = Preset.AUTO
-    control_mode: str = "PRESET_ONLY"
+    _values: dict[str, Any]
+    meta: ConfigMeta
 
     @classmethod
-    def from_sources(cls, overrides: Mapping[str, Any] | None = None) -> "BotConfig":
-        """Build config from environment variables and optional overrides."""
-        env_data: dict[str, Any] = {
-            "environment": os.getenv("BOT_ENV", cls.environment),
-            "exchange": os.getenv("BOT_EXCHANGE", cls.exchange),
-            "base_currency": os.getenv("BOT_BASE_CURRENCY", cls.base_currency),
-            "quote_currency": os.getenv("BOT_QUOTE_CURRENCY", cls.quote_currency),
-            "log_level": os.getenv("BOT_LOG_LEVEL", cls.log_level),
-            "strategy_preset": os.getenv("STRATEGY_PRESET", cls.strategy_preset.value),
-            "control_mode": os.getenv("CONTROL_MODE", cls.control_mode),
-        }
+    def load(cls) -> "BotConfig":
+        defaults = {key: default for key, (_, default) in SCHEMA.items()}
 
-        if overrides:
-            env_data.update(dict(overrides))
+        env_values = _read_dotenv(ENV_PATH)
+        overrides = _read_overrides(OVERRIDES_PATH)
 
-        try:
-            strategy_preset = parse_preset(str(env_data["strategy_preset"]))
-        except ValueError as exc:
-            raise ConfigValidationError("invalid STRATEGY_PRESET") from exc
+        merged_raw = dict(defaults)
+        merged_raw.update(env_values)
+        merged_raw.update(overrides)
 
-        control_mode = str(env_data["control_mode"]).strip().upper()
-        if is_legacy_token(control_mode):
-            raise ConfigValidationError("legacy CONTROL_MODE value is not allowed")
+        strict_config = _coerce_bool(merged_raw["STRICT_CONFIG"], key="STRICT_CONFIG")
+
+        unknown_keys = (set(env_values) | set(overrides)) - set(SCHEMA)
+        if strict_config and unknown_keys:
+            raise ConfigValidationError(f"unknown config keys in strict mode: {sorted(unknown_keys)}")
+
+        values: dict[str, Any] = {}
+        for key, (kind, _) in SCHEMA.items():
+            values[key] = _coerce(kind, merged_raw[key], key)
 
         return cls(
-            environment=str(env_data["environment"]),
-            exchange=str(env_data["exchange"]),
-            base_currency=str(env_data["base_currency"]),
-            quote_currency=str(env_data["quote_currency"]),
-            log_level=str(env_data["log_level"]),
-            strategy_preset=strategy_preset,
-            control_mode=control_mode,
+            _values=values,
+            meta=ConfigMeta(
+                dotenv_loaded=ENV_PATH.exists(),
+                env_path=str(ENV_PATH),
+                overrides_path=str(OVERRIDES_PATH),
+            ),
         )
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._values.get(key, default)
+
+    def require(self, key: str) -> Any:
+        if key not in self._values:
+            raise ConfigValidationError(f"required config key missing: {key}")
+        value = self._values[key]
+        if value is None:
+            raise ConfigValidationError(f"required config key is null: {key}")
+        return value
+
+    def as_dict(self, redacted: bool = True) -> dict[str, Any]:
+        if not redacted:
+            return dict(self._values)
+
+        output: dict[str, Any] = {}
+        for key, value in self._values.items():
+            if _is_sensitive_key(key):
+                output[key] = "***REDACTED***"
+            else:
+                output[key] = value
+        return output
+
+
+def _read_dotenv(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+
+    if dotenv_values is not None:
+        parsed = dotenv_values(path)
+        return {str(k): v for k, v in parsed.items() if v is not None}
+
+    result: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        result[key.strip()] = value.strip().strip('"').strip("'")
+    return result
+
+
+def _read_overrides(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ConfigValidationError(f"invalid overrides json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigValidationError("overrides.json must be a JSON object")
+    return {str(k): v for k, v in data.items()}
+
+
+def _coerce(kind: str, raw: Any, key: str) -> Any:
+    if kind == "str":
+        return str(raw)
+    if kind == "bool":
+        return _coerce_bool(raw, key)
+    if kind == "int":
+        return _coerce_int(raw, key)
+    if kind == "float":
+        return _coerce_float(raw, key)
+    if kind == "list[str]":
+        return _coerce_list_str(raw, key)
+    if kind == "preset":
+        try:
+            preset = parse_preset(str(raw))
+        except ValueError as exc:
+            raise ConfigValidationError("invalid STRATEGY_PRESET") from exc
+        return preset_to_str(preset)
+    raise ConfigValidationError(f"unsupported schema type for {key}: {kind}")
+
+
+def _coerce_bool(value: Any, key: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true", "yes", "on"}:
+            return True
+        if normalized in {"0", "false", "no", "off"}:
+            return False
+    raise ConfigValidationError(f"{key} must be bool")
+
+
+def _coerce_int(value: Any, key: str) -> int:
+    if isinstance(value, bool):
+        raise ConfigValidationError(f"{key} must be int")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    raise ConfigValidationError(f"{key} must be int")
+
+
+def _coerce_float(value: Any, key: str) -> float:
+    if isinstance(value, bool):
+        raise ConfigValidationError(f"{key} must be float")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError as exc:
+            raise ConfigValidationError(f"{key} must be float") from exc
+    raise ConfigValidationError(f"{key} must be float")
+
+
+def _coerce_list_str(value: Any, key: str) -> list[str]:
+    if isinstance(value, list):
+        if not all(isinstance(item, str) for item in value):
+            raise ConfigValidationError(f"{key} must be list[str]")
+        return [item.strip().upper() for item in value if item.strip()]
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ConfigValidationError(f"{key} must be list[str]") from exc
+            return _coerce_list_str(parsed, key)
+        return [item.strip().upper() for item in text.split(",") if item.strip()]
+
+    raise ConfigValidationError(f"{key} must be list[str]")
+
+
+def _is_sensitive_key(key: str) -> bool:
+    upper = key.upper()
+    return any(pattern in upper for pattern in SENSITIVE_PATTERNS)
