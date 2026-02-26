@@ -43,6 +43,18 @@ def test_log_schema_shape_for_main_events(capsys):
     events = [json.loads(line) for line in out]
     assert any(item['event'] == 'ENV_BOOTSTRAP' for item in events)
     assert any(item['event'] == 'CONFIG_FINAL' for item in events)
+    assert any(item['event'] == 'CONTROL_INPUTS' for item in events)
     assert any(item['event'] == 'CONTROL_FINAL' for item in events)
+
+    control_inputs = next(item for item in events if item['event'] == 'CONTROL_INPUTS')
+    assert control_inputs['payload']['strategy_preset'] == 'AUTO'
+    assert control_inputs['payload']['manual_override'] is None
+    assert control_inputs['payload']['emergency_halt'] is False
+
+    control_final = next(item for item in events if item['event'] == 'CONTROL_FINAL')
+    assert control_final['payload']['effective_state'] == 'RUNNING_AUTO'
+    assert control_final['payload']['effective_preset'] == 'AUTO'
+    assert control_final['payload']['source'] == 'BASE'
+
     for event in events:
         assert validate_log_payload_shape(event)

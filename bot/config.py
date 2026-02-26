@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .control.presets import Preset, preset_to_str, parse_preset
+from .control.presets import preset_to_str, parse_preset
 
 try:
     from dotenv import dotenv_values

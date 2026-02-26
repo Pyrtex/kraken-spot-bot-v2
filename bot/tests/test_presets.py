@@ -18,6 +18,6 @@ def test_parse_preset_rejects_unknown():
         parse_preset('INVALID')
 
 
-def test_legacy_denylist_rejected():
+def test_invalid_token_rejected():
     with pytest.raises(ValueError):
-        parse_preset('FULL_AUTO')
+        parse_preset('INVALID_PRESET')

@@ -97,3 +97,21 @@ Write patterns should prefer atomic replace semantics (`tmp` + rename) to avoid 
 ---
 
 If code or config differs from this document, this SPEC prevails until explicitly updated.
+
+
+## 9) Control-plane FSM States
+
+The deterministic control-plane states are:
+
+- `RUNNING_AUTO`
+- `RUNNING_SCALPING`
+- `RUNNING_TEST`
+- `HALTED`
+
+Priority resolution is strict each cycle:
+
+1. Emergency halt
+2. Manual override
+3. Base preset from config (`STRATEGY_PRESET`)
+
+No implicit transitions or time-based preset switching are allowed.

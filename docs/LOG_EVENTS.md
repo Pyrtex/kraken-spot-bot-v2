@@ -21,8 +21,10 @@ All log lines are single-line JSON objects.
   - payload required: `reason`, `details`
 
 ### Control plane
+- `CONTROL_INPUTS`
+  - payload required: `strategy_preset`, `manual_override`, `emergency_halt`
 - `CONTROL_FINAL`
-  - payload required: `state`, `source`, `strategy_preset`
+  - payload required: `effective_state`, `effective_preset`, `source`
 
 ## Event hygiene rules
 

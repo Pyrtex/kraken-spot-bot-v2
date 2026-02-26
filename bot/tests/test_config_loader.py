@@ -79,7 +79,7 @@ def test_type_validation_bool_int_float_liststr(clean_files):
 
 def test_preset_validation_in_config_loader(clean_files):
     env_path, _ = clean_files
-    env_path.write_text('STRATEGY_PRESET=FULL_AUTO\n')
+    env_path.write_text('STRATEGY_PRESET=INVALID_PRESET\n')
 
     with pytest.raises(ConfigValidationError):
         BotConfig.load()

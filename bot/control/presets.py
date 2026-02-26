@@ -9,37 +9,12 @@ class Preset(str, Enum):
     TEST = "TEST"
 
 
-LEGACY_PRESET_DENYLIST = {
-    "FULL_AUTO",
-    "SAFE",
-    "BALANCED",
-    "MAX_PROFIT",
-    "TREND",
-    "RANGE",
-    "BREAKOUT",
-    "CHAOP",
-    "RISKY",
-}
-
-
 def preset_to_str(preset: Preset) -> str:
     return preset.value
 
 
-def _normalize(value: str) -> str:
-    return value.strip().upper()
-
-
-def is_legacy_token(value: str) -> bool:
-    return _normalize(value) in LEGACY_PRESET_DENYLIST
-
-
 def parse_preset(value: str) -> Preset:
-    normalized = _normalize(value)
-
-    if normalized in LEGACY_PRESET_DENYLIST:
-        raise ValueError(f"legacy preset is not supported: {normalized}")
-
+    normalized = value.strip().upper()
     try:
         return Preset(normalized)
     except ValueError as exc:

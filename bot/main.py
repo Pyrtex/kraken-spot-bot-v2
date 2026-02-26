@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .config import BotConfig, ConfigValidationError
-from .control.runtime import resolve_control
+from .control.fsm import resolve_control_state
 from .telemetry.logging import configure_logger
 
 
@@ -57,14 +57,29 @@ def main() -> int:
         },
     )
 
-    control = resolve_control(config.require("STRATEGY_PRESET"))
+    runtime_flags = {
+        "manual_override": None,
+        "emergency_halt": False,
+    }
+    _log_event(
+        logger,
+        "CONTROL_INPUTS",
+        environment,
+        {
+            "strategy_preset": config.require("STRATEGY_PRESET"),
+            "manual_override": runtime_flags["manual_override"],
+            "emergency_halt": runtime_flags["emergency_halt"],
+        },
+    )
+
+    control = resolve_control_state(config, runtime_flags)
     _log_event(
         logger,
         "CONTROL_FINAL",
         environment,
         {
-            "state": control.state,
-            "strategy_preset": control.strategy_preset,
+            "effective_state": control.effective_state.value,
+            "effective_preset": control.effective_preset,
             "source": control.source,
         },
     )
