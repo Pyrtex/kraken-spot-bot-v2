@@ -5,7 +5,7 @@ from typing import Any
 from collections.abc import Mapping
 
 from ..events.base import BaseEvent
-from ..events.types import EXECUTION_EVENT, ORDER_INTENT_EVENT
+from ..events.types import EXECUTION_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .kraken_adapter import KrakenBrokerAdapter
@@ -44,7 +44,14 @@ class BrokerEngine:
     def handle_order_intent_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != ORDER_INTENT_EVENT:
             return []
+        return self._handle_intent_event(event)
 
+    def handle_sized_order_intent_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != SIZED_ORDER_INTENT_EVENT:
+            return []
+        return self._handle_intent_event(event)
+
+    def _handle_intent_event(self, event: BaseEvent) -> list[BaseEvent]:
         payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
         pair = str(payload.get("pair", "")).upper()
         direction = str(payload.get("direction", "FLAT")).upper()

@@ -12,6 +12,7 @@ from .types import (
     RISK_EVENT,
     RISK_STATE_EVENT,
     SIGNAL_EVENT,
+    SIZED_ORDER_INTENT_EVENT,
 )
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "PORTFOLIO_UPDATE_EVENT",
     "PORTFOLIO_ACCOUNTED_EVENT",
     "PERFORMANCE_METRICS_EVENT",
+    "SIZED_ORDER_INTENT_EVENT",
 ]
