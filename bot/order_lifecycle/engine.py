@@ -15,6 +15,7 @@ class OrderLifecycleEngine:
         self._config = config
         self._orders: dict[str, OrderLifecycleState] = {}
         self._processed_event_ids: set[str] = set()
+        self._execution_emitted_order_ids: set[str] = set()
 
     def handle_broker_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != BROKER_ORDER_EVENT:
@@ -53,7 +54,7 @@ class OrderLifecycleEngine:
             avg_fill_price = round((merged_notional / merged_filled) if merged_filled > 0 else 0.0, 8)
             remaining_size = round(max(0.0, original_size - merged_filled), 8)
 
-            if status not in {"NEW", "PARTIAL", "FILLED", "CANCELED", "REJECTED"}:
+            if status not in {"NEW", "PARTIAL", "FILLED", "CANCELED", "REJECTED", "OPEN", "SUBMITTED", "FAILED", "BLOCKED", "DUPLICATE_SUPPRESSED"}:
                 status = "NEW"
             if status == "PARTIAL" and merged_filled >= original_size and original_size > 0:
                 status = "FILLED"
@@ -98,7 +99,7 @@ class OrderLifecycleEngine:
         )
 
         emitted: list[BaseEvent] = [lifecycle_event]
-        if (not duplicate) and lifecycle_state.status in {"FILLED", "CANCELED"}:
+        if (not duplicate) and (order_id not in self._execution_emitted_order_ids) and lifecycle_state.status in {"FILLED", "CANCELED"}:
             execution_payload = {
                 "ok": lifecycle_state.status == "FILLED",
                 "mode": str(payload.get("mode", "DRY_RUN")),
@@ -113,6 +114,7 @@ class OrderLifecycleEngine:
                 "error_message": payload.get("error_message"),
                 "snapshot_hash": lifecycle_state.snapshot_hash,
             }
+            self._execution_emitted_order_ids.add(order_id)
             emitted.append(
                 BaseEvent(
                     event_id="",
@@ -132,6 +134,7 @@ class OrderLifecycleEngine:
         return {
             "orders": {k: asdict(v) for k, v in sorted(self._orders.items())},
             "processed_event_ids": sorted(self._processed_event_ids),
+            "execution_emitted_order_ids": sorted(self._execution_emitted_order_ids),
         }
 
     def restore_state(self, state: dict[str, Any]) -> None:
@@ -142,6 +145,7 @@ class OrderLifecycleEngine:
             if isinstance(value, dict)
         }
         self._processed_event_ids = {str(item) for item in list(state.get("processed_event_ids", []))}
+        self._execution_emitted_order_ids = {str(item) for item in list(state.get("execution_emitted_order_ids", []))}
 
 
     def handle_lifecycle_event(self, event: BaseEvent) -> list[BaseEvent]:
