@@ -113,6 +113,8 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "RECONCILIATION_ORDER_TOLERANCE": ("float", 0.00000001),
     "RECONCILIATION_HALT_ON_CRITICAL": ("bool", True),
     "RECONCILIATION_TOLERANCE": ("float", 0.00000001),
+    "RECONCILIATION_BOOTSTRAP_CASH_ENABLE": ("opt_bool", None),
+    "RECONCILIATION_BOOTSTRAP_CASH_MIN_USD": ("float", 1.0),
     "GLOBAL_KILL_SWITCH_ENABLE": ("bool", True),
     "PERSISTENCE_ENABLE": ("bool", True),
     "PERSISTENCE_PATH": ("str", "data/runtime_state.json"),
@@ -172,6 +174,9 @@ class BotConfig:
             raise ConfigValidationError("BACKTEST_DATA_PATH is required when BACKTEST_ENABLE=true")
         if values["BACKTEST_ENABLE"] and (bool(values.get("KRAKEN_LIVE_ENABLE", False)) or not bool(values.get("DRY_RUN", True))):
             raise ConfigValidationError("BACKTEST_ENABLE cannot be used with live runtime settings")
+
+        if values.get("RECONCILIATION_BOOTSTRAP_CASH_ENABLE") is None:
+            values["RECONCILIATION_BOOTSTRAP_CASH_ENABLE"] = bool(values.get("KRAKEN_LIVE_ENABLE", False)) and (not bool(values.get("DRY_RUN", True))) and (not bool(values.get("BACKTEST_ENABLE", False)))
 
         return cls(
             _values=values,
@@ -259,6 +264,8 @@ def _coerce(kind: str, raw: Any, key: str) -> Any:
         return _coerce_opt_int(raw, key)
     if kind == "opt_float":
         return _coerce_opt_float(raw, key)
+    if kind == "opt_bool":
+        return _coerce_opt_bool(raw, key)
     raise ConfigValidationError(f"unsupported schema type for {key}: {kind}")
 
 
@@ -347,6 +354,12 @@ def _coerce_opt_float(value: Any, key: str) -> float | None:
     if value in (None, "", "none", "null", "None", "NULL"):
         return None
     return _coerce_float(value, key)
+
+
+def _coerce_opt_bool(value: Any, key: str) -> bool | None:
+    if value in (None, "", "none", "null", "None", "NULL"):
+        return None
+    return _coerce_bool(value, key)
 
 
 def _is_sensitive_key(key: str) -> bool:

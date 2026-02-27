@@ -5,7 +5,7 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EXCHANGE_RECONCILIATION_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
+from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EXCHANGE_RECONCILIATION_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_CASH_BOOTSTRAP_REQUEST, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
@@ -146,6 +146,7 @@ def main() -> int:
     bus.register_handler(BROKER_ORDER_EVENT, reconciliation_engine.handle_broker_order_event)
     bus.register_handler(ORDER_LIFECYCLE_EVENT, order_lifecycle_engine.handle_lifecycle_event)
     bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
+    bus.register_handler(PORTFOLIO_CASH_BOOTSTRAP_REQUEST, oms_engine.handle_portfolio_cash_bootstrap_request)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, exposure_engine.handle_portfolio_accounted_event)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, reconciliation_engine.handle_portfolio_accounted_event)

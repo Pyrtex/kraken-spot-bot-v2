@@ -5,7 +5,7 @@ from typing import Any
 from collections.abc import Mapping
 
 from ..events.base import BaseEvent
-from ..events.types import EXECUTION_EVENT, PORTFOLIO_ACCOUNTED_EVENT
+from ..events.types import EXECUTION_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_CASH_BOOTSTRAP_REQUEST
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from ..portfolio.models import Position
 from .models import AccountedPortfolioSnapshot, TradeRecord
@@ -177,6 +177,43 @@ class OMSEngine:
         self.snapshot = next_snapshot
         self.portfolio_version = next_snapshot.portfolio_version
         return [self._accounted_event(event=event, pair=pair, snapshot=next_snapshot)]
+
+    def handle_portfolio_cash_bootstrap_request(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != PORTFOLIO_CASH_BOOTSTRAP_REQUEST:
+            return []
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        requested_cash = round(float(payload.get("cash_usd", 0.0)), 8)
+        if requested_cash <= 0.0:
+            return []
+        if abs(self.snapshot.cash_usd) > 0.00000001 or bool(self.snapshot.positions):
+            log_event(
+                "OMS_CASH_BOOTSTRAP_SKIPPED",
+                module="oms",
+                cycle_id=event.cycle_id,
+                snapshot_hash=str(payload.get("snapshot_hash", event.snapshot_hash or "")),
+                pair="USD",
+                side="FLAT",
+                cluster="cash",
+                portfolio_version=self.portfolio_version,
+            )
+            return []
+
+        next_snapshot = self._build_snapshot(cash_usd=requested_cash, positions={}, last_trade_txid=self.snapshot.last_trade_txid)
+        self.snapshot = next_snapshot
+        self.portfolio_version = next_snapshot.portfolio_version
+
+        log_event(
+            "OMS_CASH_BOOTSTRAP_APPLIED",
+            module="oms",
+            cycle_id=event.cycle_id,
+            snapshot_hash=next_snapshot.snapshot_hash,
+            pair="USD",
+            side="FLAT",
+            cluster="cash",
+            portfolio_version=next_snapshot.portfolio_version,
+            cash_usd=requested_cash,
+        )
+        return [self._accounted_event(event=event, pair="USD", snapshot=next_snapshot)]
 
     def handle_portfolio_accounted_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PORTFOLIO_ACCOUNTED_EVENT:

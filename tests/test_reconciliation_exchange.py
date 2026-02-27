@@ -6,6 +6,7 @@ from bot.events import (
     EXCHANGE_RECONCILIATION_EVENT,
     PERFORMANCE_METRICS_EVENT,
     PORTFOLIO_ACCOUNTED_EVENT,
+    PORTFOLIO_CASH_BOOTSTRAP_REQUEST,
     BaseEvent,
 )
 from bot.global_state import GlobalTradingStateEngine
@@ -146,3 +147,61 @@ def test_snapshot_hash_propagation():
     _seed(engine)
     ev = _exchange_event(engine.handle_performance_metrics_event(_perf("snap-123")))
     assert ev.payload["snapshot_hash"] == "snap-123"
+
+
+def _bootstrap_event(out: list[BaseEvent]) -> BaseEvent | None:
+    events = [e for e in out if e.event_type == PORTFOLIO_CASH_BOOTSTRAP_REQUEST]
+    return events[0] if events else None
+
+
+def test_reconciliation_reads_zusd_as_cash():
+    engine = _engine(_Adapter(balances={"ZUSD": 123.45}))
+    balances, _, _, _ = engine._exchange_truth("c-z")
+    cash, key_used = engine._get_exchange_cash_usd(balances)
+    assert cash == 123.45
+    assert key_used == "ZUSD"
+
+
+def test_reconciliation_prefers_usd_over_zusd():
+    engine = _engine(_Adapter(balances={"USD": 50.0, "ZUSD": 999.0}))
+    balances, _, _, _ = engine._exchange_truth("c-u")
+    cash, key_used = engine._get_exchange_cash_usd(balances)
+    assert cash == 50.0
+    assert key_used == "USD"
+
+
+def test_cash_bootstrap_applies_only_when_safe():
+    engine = _engine(
+        _Adapter(balances={"ZUSD": 1200.0}),
+        RECONCILIATION_BOOTSTRAP_CASH_ENABLE=True,
+        RECONCILIATION_BOOTSTRAP_CASH_MIN_USD=1.0,
+    )
+    out = engine.handle_performance_metrics_event(_perf())
+    bootstrap = _bootstrap_event(out)
+    assert bootstrap is not None
+    assert bootstrap.payload["cash_usd"] == 1200.0
+
+
+def test_cash_bootstrap_does_not_override_after_activity():
+    engine = _engine(
+        _Adapter(balances={"ZUSD": 1200.0}),
+        RECONCILIATION_BOOTSTRAP_CASH_ENABLE=True,
+        RECONCILIATION_BOOTSTRAP_CASH_MIN_USD=1.0,
+    )
+    engine.handle_portfolio_accounted_event(
+        BaseEvent("", PORTFOLIO_ACCOUNTED_EVENT, 1, "c-1", "s-1", {"cash_usd": 0.0, "pair": "BTCUSD", "new_position_size": 1.0, "snapshot_hash": "s-1"})
+    )
+    out = engine.handle_performance_metrics_event(_perf())
+    assert _bootstrap_event(out) is None
+
+
+def test_cash_bootstrap_is_one_time():
+    engine = _engine(
+        _Adapter(balances={"ZUSD": 1200.0}),
+        RECONCILIATION_BOOTSTRAP_CASH_ENABLE=True,
+        RECONCILIATION_BOOTSTRAP_CASH_MIN_USD=1.0,
+    )
+    first = engine.handle_performance_metrics_event(_perf("s-1"))
+    second = engine.handle_performance_metrics_event(_perf("s-2"))
+    assert _bootstrap_event(first) is not None
+    assert _bootstrap_event(second) is None

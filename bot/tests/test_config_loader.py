@@ -110,3 +110,21 @@ def test_preset_validation_in_config_loader(clean_files):
 
     with pytest.raises(ConfigValidationError):
         BotConfig.load()
+
+
+def test_reconciliation_bootstrap_cash_default_disabled_in_dry_run(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('DRY_RUN=true\nKRAKEN_LIVE_ENABLE=false\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('RECONCILIATION_BOOTSTRAP_CASH_ENABLE') is False
+
+
+def test_reconciliation_bootstrap_cash_default_enabled_in_live(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('DRY_RUN=false\nKRAKEN_LIVE_ENABLE=true\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('RECONCILIATION_BOOTSTRAP_CASH_ENABLE') is True

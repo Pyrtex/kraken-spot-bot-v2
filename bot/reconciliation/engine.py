@@ -11,6 +11,7 @@ from ..events.types import (
     EXCHANGE_RECONCILIATION_EVENT,
     PERFORMANCE_METRICS_EVENT,
     PORTFOLIO_ACCOUNTED_EVENT,
+    PORTFOLIO_CASH_BOOTSTRAP_REQUEST,
     RECONCILIATION_STATE_EVENT,
 )
 from ..telemetry.logger import compute_snapshot_hash, log_event
@@ -30,6 +31,8 @@ class ReconciliationEngine:
         self._position_tolerance = round(float(config.get("RECONCILIATION_POSITION_TOLERANCE", 0.00000001)), 8)
         self._order_tolerance = round(float(config.get("RECONCILIATION_ORDER_TOLERANCE", 0.00000001)), 8)
         self._halt_on_critical = bool(config.get("RECONCILIATION_HALT_ON_CRITICAL", True))
+        self._bootstrap_cash_enable = bool(config.get("RECONCILIATION_BOOTSTRAP_CASH_ENABLE", False))
+        self._bootstrap_cash_min_usd = round(float(config.get("RECONCILIATION_BOOTSTRAP_CASH_MIN_USD", 1.0)), 8)
 
         self._last_portfolio_cash = 0.0
         self._last_positions_snapshot: dict[str, float] = {}
@@ -40,6 +43,7 @@ class ReconciliationEngine:
         self._filled_order_ids: set[str] = set()
         self._performance_counter = 0
         self._exchange_adapter = exchange_adapter
+        self._cash_bootstrapped = False
 
     def handle_portfolio_accounted_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PORTFOLIO_ACCOUNTED_EVENT:
@@ -168,6 +172,10 @@ class ReconciliationEngine:
             )
         ]
 
+        bootstrap_event = self._maybe_bootstrap_cash(event=event, snapshot_hash=snapshot_hash)
+        if bootstrap_event is not None:
+            emitted.append(bootstrap_event)
+
         self._performance_counter += 1
         if self._enable and (self._performance_counter % self._interval_cycles == 0):
             report_event = self._build_exchange_reconciliation_event(event=event, snapshot_hash=snapshot_hash)
@@ -200,9 +208,9 @@ class ReconciliationEngine:
         exchange_balances, exchange_positions, exchange_orders, exchange_trades = self._exchange_truth(event.cycle_id)
 
         internal_cash = round(self._last_portfolio_cash, 8)
-        exchange_cash = round(float(exchange_balances.get("USD", 0.0)), 8)
+        exchange_cash, exchange_cash_key_used = self._get_exchange_cash_usd(exchange_balances)
         balance_drift = round(abs(internal_cash - exchange_cash), 8)
-        log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING")
+        log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING", internal_cash=internal_cash, exchange_cash=exchange_cash, exchange_cash_key_used=exchange_cash_key_used)
 
         all_pairs = sorted(set(self._last_positions_snapshot) | set(exchange_positions))
         position_drift = round(sum(abs(round(float(self._last_positions_snapshot.get(pair, 0.0)), 8) - round(float(exchange_positions.get(pair, 0.0)), 8)) for pair in all_pairs), 8)
@@ -288,7 +296,7 @@ class ReconciliationEngine:
         # --- Fiat normalization (Kraken Z-prefix handling) ---
         # Kraken may return fiat balances as ZUSD.
         # Internally we standardize to USD to avoid downstream drift.
-        if "ZUSD" in balances:
+        if "ZUSD" in balances and "USD" not in balances:
             balances["USD"] = round(float(balances.get("ZUSD", 0.0)), 8)
 
         positions: dict[str, float] = {}
@@ -318,6 +326,65 @@ class ReconciliationEngine:
                 continue
             trades.append({str(k): item[k] for k in sorted(item)})
         return balances, positions, open_orders, trades
+
+    def _get_exchange_cash_usd(self, balances: dict[str, float]) -> tuple[float, str]:
+        if "USD" in balances and "ZUSD" in balances:
+            usd = round(float(balances.get("USD", 0.0)), 8)
+            zusd = round(float(balances.get("ZUSD", 0.0)), 8)
+            if usd == zusd:
+                return zusd, "ZUSD"
+            return usd, "USD"
+        if "USD" in balances:
+            return round(float(balances.get("USD", 0.0)), 8), "USD"
+        if "ZUSD" in balances:
+            return round(float(balances.get("ZUSD", 0.0)), 8), "ZUSD"
+        return 0.0, "NONE"
+
+    def _maybe_bootstrap_cash(self, *, event: BaseEvent, snapshot_hash: str) -> BaseEvent | None:
+        if self._exchange_adapter is None:
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="no_exchange_adapter")
+            return None
+        if not self._bootstrap_cash_enable:
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="bootstrap_disabled")
+            return None
+        if self._cash_bootstrapped:
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="already_bootstrapped")
+            return None
+        if abs(self._last_portfolio_cash) > 0.00000001:
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="internal_cash_nonzero", internal_cash=self._last_portfolio_cash)
+            return None
+        if bool(self._last_positions_snapshot):
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_positions")
+            return None
+        if bool(self._open_orders):
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_open_orders")
+            return None
+
+        exchange_balances, _, _, _ = self._exchange_truth(event.cycle_id)
+        exchange_cash, key_used = self._get_exchange_cash_usd(exchange_balances)
+        if exchange_cash < self._bootstrap_cash_min_usd:
+            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="exchange_cash_below_min", exchange_cash=exchange_cash, min_usd=self._bootstrap_cash_min_usd, key_used=key_used)
+            return None
+
+        payload = {
+            "cash_usd": exchange_cash,
+            "source": "reconciliation_bootstrap",
+            "snapshot_hash": snapshot_hash,
+            "pair": "USD",
+            "new_position_size": 0.0,
+            "side": "FLAT",
+            "cluster": "cash",
+        }
+        self._cash_bootstrapped = True
+        log_event("CASH_BOOTSTRAP_APPLIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, internal_cash_before=self._last_portfolio_cash, exchange_cash=exchange_cash, key_used=key_used)
+        return BaseEvent(
+            event_id="",
+            event_type=PORTFOLIO_CASH_BOOTSTRAP_REQUEST,
+            timestamp=event.timestamp,
+            cycle_id=event.cycle_id,
+            snapshot_hash=compute_snapshot_hash(payload),
+            payload=payload,
+        )
 
     def _classify_drift(self, *, balance_drift: float, position_drift: float, order_drift: int, exchange_trades: list[dict[str, Any]]) -> str:
         if balance_drift <= self._balance_tolerance and position_drift <= self._position_tolerance and float(order_drift) <= self._order_tolerance:

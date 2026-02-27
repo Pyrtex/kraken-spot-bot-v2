@@ -34,6 +34,7 @@ from ..events import (
     ORDER_LIFECYCLE_EVENT,
     PERFORMANCE_METRICS_EVENT,
     PORTFOLIO_ACCOUNTED_EVENT,
+    PORTFOLIO_CASH_BOOTSTRAP_REQUEST,
     PORTFOLIO_UPDATE_EVENT,
     RECONCILIATION_STATE_EVENT,
     RISK_STATE_EVENT,
@@ -231,6 +232,7 @@ class BacktestRunner:
         bus.register_handler(BROKER_ORDER_EVENT, reconciliation_engine.handle_broker_order_event)
         bus.register_handler(ORDER_LIFECYCLE_EVENT, order_lifecycle_engine.handle_lifecycle_event)
         bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
+        bus.register_handler(PORTFOLIO_CASH_BOOTSTRAP_REQUEST, oms_engine.handle_portfolio_cash_bootstrap_request)
         bus.register_handler(EXECUTION_EVENT, capture_trades)
         bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
         bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, exposure_engine.handle_portfolio_accounted_event)
