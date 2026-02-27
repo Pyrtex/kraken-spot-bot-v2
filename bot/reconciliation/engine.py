@@ -15,6 +15,7 @@ from ..events.types import (
     RECONCILIATION_STATE_EVENT,
 )
 from ..telemetry.logger import compute_snapshot_hash, log_event
+from .cash_key import resolve_cash_key
 from .models import ReconciliationReport, ReconciliationState
 
 
@@ -33,6 +34,7 @@ class ReconciliationEngine:
         self._halt_on_critical = bool(config.get("RECONCILIATION_HALT_ON_CRITICAL", True))
         self._bootstrap_cash_enable = bool(config.get("RECONCILIATION_BOOTSTRAP_CASH_ENABLE", False))
         self._bootstrap_cash_min_usd = round(float(config.get("RECONCILIATION_BOOTSTRAP_CASH_MIN_USD", 1.0)), 8)
+        self._missing_cash_key_critical = bool(config.get("RECONCILIATION_MISSING_CASH_KEY_CRITICAL", False))
 
         self._last_portfolio_cash = 0.0
         self._last_positions_snapshot: dict[str, float] = {}
@@ -209,7 +211,25 @@ class ReconciliationEngine:
         exchange_balances, exchange_positions, exchange_orders, exchange_trades = self._exchange_truth(event.cycle_id)
 
         internal_cash = round(self._last_portfolio_cash, 8)
-        exchange_cash, exchange_cash_key_used = self._get_exchange_cash_usd(exchange_balances)
+        cash_resolution = resolve_cash_key(exchange_balances=exchange_balances, config=self._config)
+        exchange_cash = round(float(cash_resolution.exchange_cash), 8)
+        exchange_cash_key_used = str(cash_resolution.cash_key_used)
+        log_event(
+            "RECONCILIATION_CASH_KEY_RESOLVED",
+            module="reconciliation",
+            cycle_id=event.cycle_id,
+            snapshot_hash=snapshot_hash,
+            mode=self._mode,
+            cash_key_used=exchange_cash_key_used,
+            exchange_cash=exchange_cash,
+            internal_cash=internal_cash,
+            candidates_present=sorted(cash_resolution.candidates),
+            preference=list(self._config.get("CASH_KEY_PREFERENCE", ["ZUSD", "USD"])),
+            allowlist=list(self._config.get("CASH_KEY_ALLOWLIST", ["ZUSD", "USD"])),
+            denylist=list(self._config.get("CASH_KEY_DENYLIST", [])),
+            reason=cash_resolution.reason,
+        )
+
         balance_drift = round(abs(internal_cash - exchange_cash), 8)
         log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING", internal_cash=internal_cash, exchange_cash=exchange_cash, exchange_cash_key_used=exchange_cash_key_used, mode=self._mode)
 
@@ -229,6 +249,8 @@ class ReconciliationEngine:
         open_orders_match = float(order_drift) <= self._order_tolerance
 
         classification = self._classify_drift(balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, exchange_trades=exchange_trades)
+        if self._mode == "EXCHANGE" and self._strict and self._missing_cash_key_critical and exchange_cash_key_used == "NONE":
+            classification = "CRITICAL"
         log_event("RECONCILIATION_CLASSIFIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
 
         critical = classification == "CRITICAL"
@@ -329,17 +351,8 @@ class ReconciliationEngine:
         return balances, positions, open_orders, trades
 
     def _get_exchange_cash_usd(self, balances: dict[str, float]) -> tuple[float, str]:
-        if "USD" in balances and "ZUSD" in balances:
-            usd = round(float(balances.get("USD", 0.0)), 8)
-            zusd = round(float(balances.get("ZUSD", 0.0)), 8)
-            if usd == zusd:
-                return zusd, "ZUSD"
-            return usd, "USD"
-        if "USD" in balances:
-            return round(float(balances.get("USD", 0.0)), 8), "USD"
-        if "ZUSD" in balances:
-            return round(float(balances.get("ZUSD", 0.0)), 8), "ZUSD"
-        return 0.0, "NONE"
+        resolution = resolve_cash_key(exchange_balances=balances, config=self._config)
+        return round(float(resolution.exchange_cash), 8), str(resolution.cash_key_used)
 
     def _maybe_bootstrap_cash(self, *, event: BaseEvent, snapshot_hash: str) -> BaseEvent | None:
         if not self._bootstrap_attempted:

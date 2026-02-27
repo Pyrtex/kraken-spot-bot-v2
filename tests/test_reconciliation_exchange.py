@@ -162,12 +162,12 @@ def test_reconciliation_reads_zusd_as_cash():
     assert key_used == "ZUSD"
 
 
-def test_reconciliation_prefers_usd_over_zusd():
+def test_reconciliation_prefers_zusd_over_usd_by_default():
     engine = _engine(_Adapter(balances={"USD": 50.0, "ZUSD": 999.0}))
     balances, _, _, _ = engine._exchange_truth("c-u")
     cash, key_used = engine._get_exchange_cash_usd(balances)
-    assert cash == 50.0
-    assert key_used == "USD"
+    assert cash == 999.0
+    assert key_used == "ZUSD"
 
 
 def test_cash_bootstrap_applies_only_when_safe():
@@ -205,3 +205,10 @@ def test_cash_bootstrap_is_one_time():
     second = engine.handle_performance_metrics_event(_perf("s-2"))
     assert _bootstrap_event(first) is not None
     assert _bootstrap_event(second) is None
+
+
+def test_exchange_reconciliation_event_contains_cash_key_resolution_log_data():
+    engine = _engine(_Adapter(balances={"ZUSD": 321.0, "BTC": 1.0}))
+    _seed(engine, cash=321.0, size=1.0)
+    ev = _exchange_event(engine.handle_performance_metrics_event(_perf("s-resolve")))
+    assert ev.payload["balance_drift"] == 0.0

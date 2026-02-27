@@ -81,6 +81,11 @@ def main() -> int:
         exclude_pairs=list(config.require("UNIVERSE_EXCLUDE_PAIRS")),
         target_size=int(config.require("UNIVERSE_TARGET_SIZE")),
         cycle_id=startup_cycle_id,
+        symbol_allowlist=list(config.get("UNIVERSE_SYMBOL_ALLOWLIST", [])),
+        symbol_denylist=list(config.get("UNIVERSE_SYMBOL_DENYLIST", [])),
+        allow_digit_prefix=bool(config.get("UNIVERSE_ALLOW_DIGIT_PREFIX", False)),
+        allowed_quotes=list(config.get("UNIVERSE_ALLOWED_QUOTES", ["USD"])),
+        core_pairs=list(config.require("CORE_PAIRS")),
     )
     rotation = build_rotation(
         universe_payload["pairs"],

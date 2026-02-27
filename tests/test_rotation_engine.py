@@ -1,5 +1,6 @@
 from bot.telemetry.logger import compute_snapshot_hash
 from bot.universe.rotation_engine import build_rotation, rotation_snapshot
+from bot.universe.universe_builder import build_universe
 
 
 def _universe():
@@ -55,3 +56,16 @@ def test_snapshot_stability():
     snap1 = rotation_snapshot(_universe(), core_pairs=['BTCUSD'], dynamic_rotation_size=3, dynamic_min=0, cluster_enabled=True, cluster_max_per_cluster=2, cluster_strict_mode=False, result=result)
     snap2 = rotation_snapshot(_universe(), core_pairs=['BTCUSD'], dynamic_rotation_size=3, dynamic_min=0, cluster_enabled=True, cluster_max_per_cluster=2, cluster_strict_mode=False, result=result)
     assert compute_snapshot_hash(snap1) == compute_snapshot_hash(snap2)
+
+
+def test_rotation_result_excludes_filtered_symbols():
+    asset_pairs = {
+        'A': {'altname': '0GUSD', 'wsname': '0G/USD', 'status': 'online', 'quote': 'USD', 'type': 'spot'},
+        'B': {'altname': '2ZUSD', 'wsname': '2Z/ZUSD', 'status': 'online', 'quote': 'ZUSD', 'type': 'spot'},
+        'C': {'altname': 'BTCUSD', 'wsname': 'BTC/USD', 'status': 'online', 'quote': 'USD', 'type': 'spot'},
+        'D': {'altname': 'ETHUSD', 'wsname': 'ETH/USD', 'status': 'online', 'quote': 'USD', 'type': 'spot'},
+    }
+    universe = build_universe(asset_pairs, exclude_pairs=[], target_size=30, cycle_id='r9')
+    result = build_rotation(universe['pairs'], core_pairs=['BTCUSD'], dynamic_rotation_size=3, dynamic_min=0, cluster_enabled=False, cluster_max_per_cluster=2, cluster_strict_mode=False, cycle_id='r9')
+    assert '0GUSD' not in result['active_pairs']
+    assert '2ZUSD' not in result['active_pairs']
