@@ -146,6 +146,17 @@ class EquityEngine:
         )
         return []
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "positions": {k: self._positions[k] for k in sorted(self._positions)},
+            "mark_prices": {k: self._mark_prices[k] for k in sorted(self._mark_prices)},
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._positions = {str(k): round(float(v), 8) for k, v in sorted(dict(state.get("positions", {})).items())}
+        self._mark_prices = {str(k): round(float(v), 8) for k, v in sorted(dict(state.get("mark_prices", {})).items())}
+
+
     def handle_equity_metrics_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != EQUITY_METRICS_EVENT:
             return []

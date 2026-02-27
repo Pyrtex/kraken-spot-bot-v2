@@ -141,6 +141,28 @@ class RiskGuardEngine:
 
         return [out_event]
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "halted": self._halted,
+            "halt_reason": self._halt_reason,
+            "state": {
+                "trading_allowed": self.state.trading_allowed,
+                "halt_reason": self.state.halt_reason,
+                "snapshot_hash": self.state.snapshot_hash,
+            },
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._halted = bool(state.get("halted", False))
+        self._halt_reason = str(state.get("halt_reason", ""))
+        state_payload = dict(state.get("state", {}))
+        self.state.apply(
+            trading_allowed=bool(state_payload.get("trading_allowed", True)),
+            halt_reason=str(state_payload.get("halt_reason", "")),
+            snapshot_hash=str(state_payload.get("snapshot_hash", "")),
+        )
+
+
     def handle_risk_state_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != RISK_STATE_EVENT:
             return []

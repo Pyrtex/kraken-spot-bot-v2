@@ -22,6 +22,19 @@ class CapitalAllocationEngine:
         self._last_exposure_ratio = 0.0
         self._risk_halt = False
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "last_equity": self._last_equity,
+            "last_exposure_ratio": self._last_exposure_ratio,
+            "risk_halt": self._risk_halt,
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._last_equity = round(float(state.get("last_equity", 0.0)), 8)
+        self._last_exposure_ratio = round(float(state.get("last_exposure_ratio", 0.0)), 8)
+        self._risk_halt = bool(state.get("risk_halt", False))
+
+
     def handle_performance_metrics_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PERFORMANCE_METRICS_EVENT:
             return []

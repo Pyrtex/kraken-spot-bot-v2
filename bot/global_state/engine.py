@@ -57,6 +57,32 @@ class GlobalTradingStateEngine:
             self._manual_halt = bool(payload.get("manual_halt"))
         return self._emit_from(event)
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "risk_halt": self._risk_halt,
+            "reconciliation_halt": self._reconciliation_halt,
+            "capital_halt": self._capital_halt,
+            "manual_halt": self._manual_halt,
+            "state": {
+                "trading_enabled": self.state.trading_enabled,
+                "halt_reason": self.state.halt_reason,
+                "snapshot_hash": self.state.snapshot_hash,
+            },
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._risk_halt = bool(state.get("risk_halt", False))
+        self._reconciliation_halt = bool(state.get("reconciliation_halt", False))
+        self._capital_halt = bool(state.get("capital_halt", False))
+        self._manual_halt = bool(state.get("manual_halt", False))
+        payload = dict(state.get("state", {}))
+        self.state.apply(
+            trading_enabled=bool(payload.get("trading_enabled", True)),
+            halt_reason=str(payload.get("halt_reason", "")),
+            snapshot_hash=str(payload.get("snapshot_hash", "")),
+        )
+
+
     def handle_global_state_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != GLOBAL_TRADING_STATE_EVENT:
             return []

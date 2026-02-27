@@ -128,6 +128,22 @@ class OrderLifecycleEngine:
         log_event("ORDER_LIFECYCLE_BATCH_COMPLETE", module="order_lifecycle", cycle_id=event.cycle_id, snapshot_hash=lifecycle_state.snapshot_hash, order_id=order_id, status=lifecycle_state.status)
         return emitted
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "orders": {k: asdict(v) for k, v in sorted(self._orders.items())},
+            "processed_event_ids": sorted(self._processed_event_ids),
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        orders = dict(state.get("orders", {}))
+        self._orders = {
+            key: OrderLifecycleState(**value)
+            for key, value in sorted(orders.items())
+            if isinstance(value, dict)
+        }
+        self._processed_event_ids = {str(item) for item in list(state.get("processed_event_ids", []))}
+
+
     def handle_lifecycle_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != ORDER_LIFECYCLE_EVENT:
             return []

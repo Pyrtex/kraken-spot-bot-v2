@@ -124,6 +124,18 @@ class PerformanceEngine:
 
         return [perf_event]
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "equity_peak": self._equity_peak,
+            "last_equity": self._last_equity,
+            "rolling_returns": list(self._rolling_returns),
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._equity_peak = round(float(state.get("equity_peak", 0.0)), 8)
+        self._last_equity = round(float(state.get("last_equity", 0.0)), 8)
+        self._rolling_returns = [round(float(v), 8) for v in list(state.get("rolling_returns", []))]
+
     def handle_performance_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PERFORMANCE_METRICS_EVENT:
             return []

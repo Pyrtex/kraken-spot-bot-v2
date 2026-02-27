@@ -231,6 +231,38 @@ class OMSEngine:
         )
 
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "portfolio_version": self.portfolio_version,
+            "snapshot": {
+                "cash_usd": self.snapshot.cash_usd,
+                "positions": {k: asdict(v) for k, v in sorted(self.snapshot.positions.items())},
+                "last_trade_txid": self.snapshot.last_trade_txid,
+                "portfolio_version": self.snapshot.portfolio_version,
+                "snapshot_hash": self.snapshot.snapshot_hash,
+            },
+            "trade_ledger": [asdict(item) for item in self.trade_ledger],
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        snapshot = dict(state.get("snapshot", {}))
+        positions_raw = dict(snapshot.get("positions", {}))
+        positions = {
+            pair: Position(**payload)
+            for pair, payload in sorted(positions_raw.items())
+            if isinstance(payload, dict)
+        }
+        self.snapshot = AccountedPortfolioSnapshot(
+            cash_usd=float(snapshot.get("cash_usd", self.snapshot.cash_usd)),
+            positions=positions,
+            last_trade_txid=snapshot.get("last_trade_txid"),
+            portfolio_version=int(snapshot.get("portfolio_version", self.snapshot.portfolio_version)),
+            snapshot_hash=str(snapshot.get("snapshot_hash", self.snapshot.snapshot_hash)),
+        )
+        self.portfolio_version = int(state.get("portfolio_version", self.snapshot.portfolio_version))
+        ledger = list(state.get("trade_ledger", []))
+        self.trade_ledger = [TradeRecord(**item) for item in ledger if isinstance(item, dict)]
+
 def _resolve_side(payload: dict[str, Any], direction: str) -> str:
     broker = payload.get("broker")
     if isinstance(broker, Mapping):

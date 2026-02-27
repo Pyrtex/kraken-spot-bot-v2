@@ -198,6 +198,16 @@ class ExposureControlEngine:
 
         return [out_event]
 
+    def export_state(self) -> dict[str, Any]:
+        return {
+            "current_positions": {k: self._current_positions[k] for k in sorted(self._current_positions)},
+            "total_equity": self._total_equity,
+        }
+
+    def restore_state(self, state: dict[str, Any]) -> None:
+        self._current_positions = {str(k): round(float(v), 8) for k, v in sorted(dict(state.get("current_positions", {})).items())}
+        self._total_equity = round(float(state.get("total_equity", 0.0)), 8)
+
     def _current_total_ratio(self) -> float:
         if self._total_equity <= 0:
             return 0.0
