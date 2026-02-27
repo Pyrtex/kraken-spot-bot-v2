@@ -1,87 +1,77 @@
-from dataclasses import asdict
+from __future__ import annotations
 
-from bot.data.candle_cache import CandleCache
+from bot.events import BaseEvent, MARKET_EVENT, SIGNAL_EVENT
 from bot.strategy import StrategyEngine
-from bot.telemetry.logger import compute_snapshot_hash
 
 
-def _build_cache() -> CandleCache:
-    cache = CandleCache(state_path='data/test_strategy_state.json')
-    cache.update('BTCUSD', 300, fetch_ts=1000, candles=[[1,0,0,0,'100'], [2,0,0,0,'110'], [3,0,0,0,'120']])
-    cache.update('ETHUSD', 300, fetch_ts=1000, candles=[[1,0,0,0,'200'], [2,0,0,0,'190'], [3,0,0,0,'180']])
-    cache.update('SOLUSD', 300, fetch_ts=1000, candles=[[1,0,0,0,'50'], [2,0,0,0,'50'], [3,0,0,0,'50']])
-    return cache
+def _market_event(*, pair: str = "BTCUSD", timeframe: int = 300, closes: tuple[float, float] = (100.0, 110.0), cluster: str = "store_of_value", cycle_id: str = "c-1") -> BaseEvent:
+    payload = {
+        "pair": pair,
+        "timeframe": timeframe,
+        "cluster": cluster,
+        "candles": [{"close": closes[0]}, {"close": closes[1]}],
+        "snapshot_hash": "market-hash",
+    }
+    return BaseEvent(
+        event_id="",
+        event_type=MARKET_EVENT,
+        timestamp=1000,
+        cycle_id=cycle_id,
+        snapshot_hash="event-hash",
+        payload=payload,
+    )
 
 
-def test_signal_deterministic():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value', 'ETHUSD': 'smart_contract', 'SOLUSD': 'smart_contract'}
+def _engine() -> StrategyEngine:
+    return StrategyEngine(config={})
 
-    a = engine.evaluate(active_pairs=['SOLUSD', 'BTCUSD', 'ETHUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c1')
-    b = engine.evaluate(active_pairs=['SOLUSD', 'BTCUSD', 'ETHUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c2')
 
-    assert a == b
+def test_long_signal():
+    out = _engine().handle_market_event(_market_event(closes=(100.0, 101.0)))
+    assert out[0].payload["signal"]["direction"] == "LONG"
+
+
+def test_short_signal():
+    out = _engine().handle_market_event(_market_event(closes=(100.0, 99.0)))
+    assert out[0].payload["signal"]["direction"] == "SHORT"
+
+
+def test_flat_signal():
+    out = _engine().handle_market_event(_market_event(closes=(100.0, 100.0)))
+    assert out[0].payload["signal"]["direction"] == "FLAT"
 
 
 def test_strength_calculation():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value'}
-
-    signals = engine.evaluate(active_pairs=['BTCUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c3')
-    assert signals[0].strength == 0.1
+    out = _engine().handle_market_event(_market_event(closes=(100.0, 110.0)))
+    assert out[0].payload["signal"]["strength"] == 0.1
 
 
-def test_direction_logic():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value', 'ETHUSD': 'smart_contract', 'SOLUSD': 'smart_contract'}
-
-    signals = engine.evaluate(active_pairs=['BTCUSD', 'ETHUSD', 'SOLUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c4')
-    directions = {s.pair: s.direction for s in signals}
-
-    assert directions['BTCUSD'] == 'LONG'
-    assert directions['ETHUSD'] == 'SHORT'
-    assert directions['SOLUSD'] == 'FLAT'
+def test_strength_rounding():
+    out = _engine().handle_market_event(_market_event(closes=(3.0, 3.123456789)))
+    assert out[0].payload["signal"]["strength"] == 0.04115226
 
 
-def test_cluster_metadata_attached():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value'}
-
-    signals = engine.evaluate(active_pairs=['BTCUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c5')
-    assert signals[0].cluster == 'store_of_value'
+def test_signal_event_generated():
+    out = _engine().handle_market_event(_market_event())
+    assert len(out) == 1
+    assert out[0].event_type == SIGNAL_EVENT
 
 
-def test_default_cluster_when_pair_not_mapped():
-    engine = StrategyEngine()
-    cache = _build_cache()
-
-    signals = engine.evaluate(active_pairs=['BTCUSD'], timeframe=300, cache=cache, cluster_by_pair={}, cycle_id='c5b')
-    assert signals[0].cluster == 'other'
+def test_cluster_metadata_propagation():
+    out = _engine().handle_market_event(_market_event(cluster="smart_contract"))
+    assert out[0].payload["signal"]["cluster"] == "smart_contract"
 
 
-def test_batch_output_stable_order():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value', 'ETHUSD': 'smart_contract', 'SOLUSD': 'smart_contract'}
-
-    signals = engine.evaluate(active_pairs=['SOLUSD', 'BTCUSD', 'ETHUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c6')
-    assert [s.pair for s in signals] == ['BTCUSD', 'ETHUSD', 'SOLUSD']
+def test_deterministic_output_same_input():
+    event = _market_event(closes=(90.0, 99.0), cycle_id="c-22")
+    a = _engine().handle_market_event(event)
+    b = _engine().handle_market_event(event)
+    assert repr(a[0]) == repr(b[0])
 
 
-def test_snapshot_hash_changes_on_input_change():
-    engine = StrategyEngine()
-    cache = _build_cache()
-    clusters = {'BTCUSD': 'store_of_value'}
-
-    s1 = engine.evaluate(active_pairs=['BTCUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c7')
-    h1 = compute_snapshot_hash([asdict(s) for s in s1])
-
-    cache.update('BTCUSD', 300, fetch_ts=2000, candles=[[1,0,0,0,'100'], [2,0,0,0,'130'], [3,0,0,0,'140']])
-    s2 = engine.evaluate(active_pairs=['BTCUSD'], timeframe=300, cache=cache, cluster_by_pair=clusters, cycle_id='c8')
-    h2 = compute_snapshot_hash([asdict(s) for s in s2])
-
-    assert h1 != h2
+def test_multiple_market_events_order():
+    engine = _engine()
+    e1 = _market_event(pair="BTCUSD", closes=(100.0, 101.0), cycle_id="c-1")
+    e2 = _market_event(pair="ETHUSD", closes=(50.0, 49.0), cycle_id="c-1")
+    out = [*engine.handle_market_event(e1), *engine.handle_market_event(e2)]
+    assert [item.payload["signal"]["pair"] for item in out] == ["BTCUSD", "ETHUSD"]

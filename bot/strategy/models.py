@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass
 from typing import Any
 
 
 @dataclass(frozen=True)
 class Signal:
     pair: str
-    direction: str  # LONG | SHORT | FLAT
+    direction: str
     strength: float
     timeframe: int
     cluster: str
-    metadata: dict[str, Any] = field(default_factory=dict)
+    snapshot_hash: str
+    metadata: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "strength", round(float(self.strength), 8))
+        object.__setattr__(self, "metadata", copy.deepcopy(self.metadata))

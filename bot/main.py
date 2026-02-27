@@ -7,6 +7,7 @@ from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
 from .events import BaseEvent, EventBus, MARKET_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
+from .strategy import StrategyEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
 from .exchange.kraken_client import KrakenClient
@@ -43,6 +44,8 @@ def main() -> int:
         scheduler_margin_seconds=int(config.require("CANDLE_SCHEDULER_MARGIN_SECONDS")),
     )
     bus = EventBus()
+    strategy_engine = StrategyEngine(config)
+    bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
@@ -70,6 +73,7 @@ def main() -> int:
         cycle_id=startup_cycle_id,
     )
     pairs = rotation["active_pairs"]
+    cluster_by_pair = {item["symbol"]: item["cluster"] for item in universe_payload["pairs"]}
 
     poll_interval = max(1, min(timeframes))
     max_cycles = int(config.require("BOT_MAX_CYCLES"))
@@ -106,20 +110,33 @@ def main() -> int:
                 "due_close_ts": due.due_close_ts,
             }
             log_event("MTF_DUE", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(due_payload), **due_payload)
-            event_payload = {
+            fetch_payload = {"pair": due.pair, "timeframe": due.timeframe}
+            log_event("MTF_FETCH", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(fetch_payload), **fetch_payload)
+            if bool(config.require("DRY_RUN")):
+                candles = [
+                    {"close": "100.0"},
+                    {"close": "100.0"},
+                ]
+            else:
+                candles = client.get_ohlc(pair=due.pair, interval=max(1, due.timeframe // 60), cycle_id=cycle_id)
+
+            market_payload = {
                 "pair": due.pair,
                 "timeframe": due.timeframe,
                 "due_start_ts": due.due_start_ts,
                 "due_close_ts": due.due_close_ts,
+                "cluster": cluster_by_pair.get(due.pair, "other"),
+                "candles": candles[-2:] if len(candles) >= 2 else candles,
             }
+            market_payload["snapshot_hash"] = compute_snapshot_hash(market_payload)
             bus.publish(
                 BaseEvent(
                     event_id="",
                     event_type=MARKET_EVENT,
                     timestamp=due.due_close_ts,
                     cycle_id=cycle_id,
-                    snapshot_hash="",
-                    payload=event_payload,
+                    snapshot_hash=market_payload["snapshot_hash"],
+                    payload=market_payload,
                 )
             )
 
