@@ -30,6 +30,10 @@ Unknown keys are rejected when `STRICT_CONFIG=true` (default).
 - `MTF_TIMEFRAMES` (list[int], default `60,300,900`)
 - `PRIMARY_TIMEFRAME` (int, default `300`)
 - `BOT_MAX_CYCLES` (int, default `0` for continuous run)
+- `CLUSTER_STRICT_MODE` (bool, default `false`)
+- `CLUSTER_MAX_PER_CLUSTER` (int, default `2`)
+- `CLUSTER_ENABLED` (bool, default `true`)
+- `UNIVERSE_TARGET_SIZE` (int, default `30`)
 
 ## Notes
 

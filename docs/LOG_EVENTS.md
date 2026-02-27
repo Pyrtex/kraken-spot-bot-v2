@@ -43,6 +43,14 @@ No other top-level fields are allowed.
   - payload: `strategy_preset`, `manual_override`, `emergency_halt`
 - `CONTROL_FINAL`
   - payload: `effective_state`, `effective_preset`, `source`
+- `UNIVERSE_BUILT`
+  - payload: `pair_count`, `pairs`
+- `ROTATION_CORE`
+  - payload: `core`, `cluster_counts`
+- `ROTATION_DYNAMIC`
+  - payload: `dynamic`, `cluster_counts`
+- `ROTATION_RESULT`
+  - payload: `core`, `dynamic`, `active_pairs`, `cluster_counts`
 - `EXCHANGE_CALL`
   - payload: `endpoint`, `params`, `attempt`
 - `EXCHANGE_RESPONSE`

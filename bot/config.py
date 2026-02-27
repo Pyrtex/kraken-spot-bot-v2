@@ -52,6 +52,10 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "MTF_DUE_MARGIN_SECONDS": ("int", 2),
     "CANDLE_SCHEDULER_MARGIN_SECONDS": ("int", 1),
     "BOT_MAX_CYCLES": ("int", 0),
+    "UNIVERSE_TARGET_SIZE": ("int", 30),
+    "CLUSTER_ENABLED": ("bool", True),
+    "CLUSTER_MAX_PER_CLUSTER": ("int", 2),
+    "CLUSTER_STRICT_MODE": ("bool", False),
 }
 
 SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")
@@ -82,6 +86,14 @@ class BotConfig:
         values: dict[str, Any] = {}
         for key, (kind, _) in SCHEMA.items():
             values[key] = _coerce(kind, merged_raw[key], key)
+
+        if values["CLUSTER_MAX_PER_CLUSTER"] < 1:
+            raise ConfigValidationError("CLUSTER_MAX_PER_CLUSTER must be >= 1")
+        if values["DYNAMIC_ROTATION_SIZE"] < 0:
+            raise ConfigValidationError("DYNAMIC_ROTATION_SIZE must be >= 0")
+        core_pairs = values["CORE_PAIRS"]
+        if len(core_pairs) != len(set(core_pairs)):
+            raise ConfigValidationError("CORE_PAIRS must be unique")
 
         return cls(
             _values=values,

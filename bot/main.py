@@ -9,6 +9,7 @@ from .data.candle_cache import CandleCache
 from .exchange.kraken_client import KrakenClient
 from .scheduler.mtf_scheduler import MTFScheduler
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
+from .universe import build_rotation, build_universe
 
 
 def main() -> int:
@@ -44,7 +45,30 @@ def main() -> int:
     cache = CandleCache()
     client = KrakenClient(max_rps=int(config.require("KRAKEN_MAX_RPS")), timeout_seconds=int(config.require("KRAKEN_TIMEOUT_SECONDS")))
 
-    pairs = list(config.require("CORE_PAIRS"))
+    if bool(config.require("DRY_RUN")):
+        asset_pairs = {
+            symbol: {"altname": symbol, "wsname": f"{symbol[:-3]}/USD", "status": "online"}
+            for symbol in list(config.require("CORE_PAIRS"))
+        }
+    else:
+        asset_pairs = client.get_asset_pairs(cycle_id=startup_cycle_id)
+    universe_payload = build_universe(
+        asset_pairs,
+        exclude_pairs=list(config.require("UNIVERSE_EXCLUDE_PAIRS")),
+        target_size=int(config.require("UNIVERSE_TARGET_SIZE")),
+        cycle_id=startup_cycle_id,
+    )
+    rotation = build_rotation(
+        universe_payload["pairs"],
+        core_pairs=list(config.require("CORE_PAIRS")),
+        dynamic_rotation_size=int(config.require("DYNAMIC_ROTATION_SIZE")),
+        dynamic_min=int(config.require("DYNAMIC_MIN")),
+        cluster_enabled=bool(config.require("CLUSTER_ENABLED")),
+        cluster_max_per_cluster=int(config.require("CLUSTER_MAX_PER_CLUSTER")),
+        cluster_strict_mode=bool(config.require("CLUSTER_STRICT_MODE")),
+        cycle_id=startup_cycle_id,
+    )
+    pairs = rotation["active_pairs"]
     poll_interval = max(1, min(timeframes))
     max_cycles = int(config.require("BOT_MAX_CYCLES"))
     cycles_done = 0
