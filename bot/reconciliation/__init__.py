@@ -1,4 +1,4 @@
 from .engine import ReconciliationEngine
-from .models import ReconciliationState
+from .models import ReconciliationReport, ReconciliationState
 
-__all__ = ["ReconciliationEngine", "ReconciliationState"]
+__all__ = ["ReconciliationEngine", "ReconciliationState", "ReconciliationReport"]

@@ -5,23 +5,41 @@ from dataclasses import asdict
 from typing import Any
 
 from ..events.base import BaseEvent
-from ..events.types import EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT, PORTFOLIO_ACCOUNTED_EVENT, RECONCILIATION_STATE_EVENT
+from ..events.types import (
+    BROKER_ORDER_EVENT,
+    EQUITY_METRICS_EVENT,
+    EXCHANGE_RECONCILIATION_EVENT,
+    PERFORMANCE_METRICS_EVENT,
+    PORTFOLIO_ACCOUNTED_EVENT,
+    RECONCILIATION_STATE_EVENT,
+)
 from ..telemetry.logger import compute_snapshot_hash, log_event
-from .models import ReconciliationState
+from .models import ReconciliationReport, ReconciliationState
 
 
 class ReconciliationEngine:
-    def __init__(self, config: Any) -> None:
+    def __init__(self, config: Any, *, exchange_adapter: Any | None = None) -> None:
         self._config = config
         self._enable = bool(config.get("RECONCILIATION_ENABLE", True))
         self._strict = bool(config.get("RECONCILIATION_STRICT", False))
         self._tolerance = round(float(config.get("RECONCILIATION_TOLERANCE", 0.00000001)), 8)
+
+        self._mode = str(config.get("RECONCILIATION_MODE", "PASSIVE")).upper()
+        self._interval_cycles = max(1, int(config.get("RECONCILIATION_INTERVAL_CYCLES", 10)))
+        self._balance_tolerance = round(float(config.get("RECONCILIATION_BALANCE_TOLERANCE", 0.00000001)), 8)
+        self._position_tolerance = round(float(config.get("RECONCILIATION_POSITION_TOLERANCE", 0.00000001)), 8)
+        self._order_tolerance = round(float(config.get("RECONCILIATION_ORDER_TOLERANCE", 0.00000001)), 8)
+        self._halt_on_critical = bool(config.get("RECONCILIATION_HALT_ON_CRITICAL", True))
 
         self._last_portfolio_cash = 0.0
         self._last_positions_snapshot: dict[str, float] = {}
         self._last_equity_total = 0.0
         self._last_gross_position_value = 0.0
         self._last_exposure_ratio = 0.0
+        self._open_orders: dict[str, dict[str, Any]] = {}
+        self._filled_order_ids: set[str] = set()
+        self._performance_counter = 0
+        self._exchange_adapter = exchange_adapter
 
     def handle_portfolio_accounted_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PORTFOLIO_ACCOUNTED_EVENT:
@@ -34,6 +52,24 @@ class ReconciliationEngine:
         else:
             self._last_positions_snapshot[pair] = size
         self._last_portfolio_cash = round(float(payload.get("cash_usd", self._last_portfolio_cash)), 8)
+        return []
+
+    def handle_broker_order_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != BROKER_ORDER_EVENT:
+            return []
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        order_id = str(payload.get("order_id", ""))
+        status = str(payload.get("status", "")).upper()
+        pair = str(payload.get("pair", "")).upper()
+        side = str(payload.get("side", "buy")).lower()
+        size = round(float(payload.get("requested_size", payload.get("original_size", 0.0))), 8)
+
+        if status in {"OPEN", "SUBMITTED", "PENDING"}:
+            self._open_orders[order_id] = {"pair": pair, "side": side, "size": size}
+        elif status in {"FILLED", "CANCELED", "FAILED", "BLOCKED", "DUPLICATE_SUPPRESSED", "REJECTED"}:
+            self._open_orders.pop(order_id, None)
+        if status == "FILLED":
+            self._filled_order_ids.add(order_id)
         return []
 
     def handle_equity_metrics_event(self, event: BaseEvent) -> list[BaseEvent]:
@@ -53,18 +89,22 @@ class ReconciliationEngine:
         cycle_id = event.cycle_id
         snapshot_hash = str(payload.get("snapshot_hash", event.snapshot_hash or ""))
 
+        calculated_total_equity = round(self._last_portfolio_cash + self._last_gross_position_value, 8)
+        drift_abs = round(abs(calculated_total_equity - self._last_equity_total), 8)
         log_event(
             "RECONCILIATION_RECEIVED",
             module="reconciliation",
             cycle_id=cycle_id,
             snapshot_hash=snapshot_hash,
+            balance_drift=0.0,
+            position_drift=0.0,
+            order_drift=0,
+            classification="INTERNAL",
             equity_total=self._last_equity_total,
-            calculated_total_equity=round(self._last_portfolio_cash + self._last_gross_position_value, 8),
-            drift_abs=round(abs((self._last_portfolio_cash + self._last_gross_position_value) - self._last_equity_total), 8),
+            calculated_total_equity=calculated_total_equity,
+            drift_abs=drift_abs,
         )
 
-        calculated_total_equity = round(self._last_portfolio_cash + self._last_gross_position_value, 8)
-        drift_abs = round(abs(calculated_total_equity - self._last_equity_total), 8)
         equity_match = drift_abs <= self._tolerance
         cash_match = self._last_portfolio_cash >= 0.0
         exposure_consistent = self._last_exposure_ratio >= 0.0
@@ -88,16 +128,6 @@ class ReconciliationEngine:
             },
         )
 
-        log_event(
-            "RECONCILIATION_CALCULATED",
-            module="reconciliation",
-            cycle_id=cycle_id,
-            snapshot_hash=snapshot_hash,
-            equity_total=state.equity_total,
-            calculated_total_equity=state.calculated_total_equity,
-            drift_abs=state.drift_abs,
-        )
-
         if self._enable and (not state.equity_match):
             log_event(
                 "RECONCILIATION_DRIFT_DETECTED",
@@ -105,8 +135,10 @@ class ReconciliationEngine:
                 module="reconciliation",
                 cycle_id=cycle_id,
                 snapshot_hash=snapshot_hash,
-                equity_total=state.equity_total,
-                calculated_total_equity=state.calculated_total_equity,
+                balance_drift=0.0,
+                position_drift=0.0,
+                order_drift=0,
+                classification="INTERNAL",
                 drift_abs=state.drift_abs,
             )
             if self._strict:
@@ -125,37 +157,179 @@ class ReconciliationEngine:
             "drift_abs": state.drift_abs,
             "reconciliation_state": asdict(state),
         }
-        out_event = BaseEvent(
-            event_id="",
-            event_type=RECONCILIATION_STATE_EVENT,
-            timestamp=event.timestamp,
-            cycle_id=cycle_id,
-            snapshot_hash=compute_snapshot_hash(out_payload),
-            payload=out_payload,
-        )
+        emitted: list[BaseEvent] = [
+            BaseEvent(
+                event_id="",
+                event_type=RECONCILIATION_STATE_EVENT,
+                timestamp=event.timestamp,
+                cycle_id=cycle_id,
+                snapshot_hash=compute_snapshot_hash(out_payload),
+                payload=out_payload,
+            )
+        ]
+
+        self._performance_counter += 1
+        if self._enable and (self._performance_counter % self._interval_cycles == 0):
+            report_event = self._build_exchange_reconciliation_event(event=event, snapshot_hash=snapshot_hash)
+            emitted.append(report_event)
 
         log_event(
             "RECONCILIATION_EVENT_EMITTED",
             module="reconciliation",
             cycle_id=cycle_id,
             snapshot_hash=snapshot_hash,
-            equity_total=state.equity_total,
-            calculated_total_equity=state.calculated_total_equity,
-            drift_abs=state.drift_abs,
+            balance_drift=0.0,
+            position_drift=0.0,
+            order_drift=0,
+            classification="INTERNAL",
         )
         log_event(
             "RECONCILIATION_BATCH_COMPLETE",
             module="reconciliation",
             cycle_id=cycle_id,
             snapshot_hash=snapshot_hash,
-            equity_total=state.equity_total,
-            calculated_total_equity=state.calculated_total_equity,
-            drift_abs=state.drift_abs,
+            balance_drift=0.0,
+            position_drift=0.0,
+            order_drift=0,
+            classification="INTERNAL",
         )
 
-        return [out_event]
+        return emitted
+
+    def _build_exchange_reconciliation_event(self, *, event: BaseEvent, snapshot_hash: str) -> BaseEvent:
+        exchange_balances, exchange_positions, exchange_orders, exchange_trades = self._exchange_truth(event.cycle_id)
+
+        internal_cash = round(self._last_portfolio_cash, 8)
+        exchange_cash = round(float(exchange_balances.get("USD", 0.0)), 8)
+        balance_drift = round(abs(internal_cash - exchange_cash), 8)
+        log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING")
+
+        all_pairs = sorted(set(self._last_positions_snapshot) | set(exchange_positions))
+        position_drift = round(sum(abs(round(float(self._last_positions_snapshot.get(pair, 0.0)), 8) - round(float(exchange_positions.get(pair, 0.0)), 8)) for pair in all_pairs), 8)
+        log_event("RECONCILIATION_POSITIONS_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=0, classification="PENDING")
+
+        internal_orders = sorted((str(v.get("pair", "")), str(v.get("side", "")), round(float(v.get("size", 0.0)), 8)) for v in self._open_orders.values())
+        exchange_orders_norm = sorted((str(v.get("pair", "")).upper(), str(v.get("side", "")).lower(), round(float(v.get("size", 0.0)), 8)) for v in exchange_orders)
+        order_drift = abs(len(internal_orders) - len(exchange_orders_norm))
+        if order_drift == 0 and internal_orders != exchange_orders_norm:
+            order_drift = sum(1 for idx in range(len(internal_orders)) if internal_orders[idx] != exchange_orders_norm[idx])
+        log_event("RECONCILIATION_ORDERS_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification="PENDING")
+
+        balances_match = balance_drift <= self._balance_tolerance
+        positions_match = position_drift <= self._position_tolerance
+        open_orders_match = float(order_drift) <= self._order_tolerance
+
+        classification = self._classify_drift(balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, exchange_trades=exchange_trades)
+        log_event("RECONCILIATION_CLASSIFIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
+
+        critical = classification == "CRITICAL"
+        if critical:
+            log_event("RECONCILIATION_CRITICAL", level="ERROR" if self._mode == "STRICT" else "WARNING", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
+            if self._mode == "STRICT":
+                raise RuntimeError("RECONCILIATION_DRIFT_DETECTED")
+
+        report = ReconciliationReport(
+            cycle_id=event.cycle_id,
+            snapshot_hash=snapshot_hash,
+            balances_match=balances_match,
+            positions_match=positions_match,
+            open_orders_match=open_orders_match,
+            balance_drift=balance_drift,
+            position_drift=position_drift,
+            order_drift=order_drift,
+            drift_classification=classification,
+            metadata={
+                "mode": self._mode,
+                "halt_on_critical": self._halt_on_critical,
+                "internal_orders": internal_orders,
+                "exchange_orders": exchange_orders_norm,
+                "halt_reason": "reconciliation_critical" if (critical and self._halt_on_critical) else "",
+                "critical_halt": bool(critical and self._halt_on_critical),
+            },
+        )
+
+        payload = {
+            "cycle_id": report.cycle_id,
+            "snapshot_hash": report.snapshot_hash,
+            "balances_match": report.balances_match,
+            "positions_match": report.positions_match,
+            "open_orders_match": report.open_orders_match,
+            "balance_drift": report.balance_drift,
+            "position_drift": report.position_drift,
+            "order_drift": report.order_drift,
+            "drift_classification": report.drift_classification,
+            "critical_halt": bool(critical and self._halt_on_critical),
+            "halt_reason": "reconciliation_critical" if (critical and self._halt_on_critical) else "",
+            "reconciliation_report": asdict(report),
+        }
+        out_event = BaseEvent(
+            event_id="",
+            event_type=EXCHANGE_RECONCILIATION_EVENT,
+            timestamp=event.timestamp,
+            cycle_id=event.cycle_id,
+            snapshot_hash=compute_snapshot_hash(payload),
+            payload=payload,
+        )
+        log_event("RECONCILIATION_EVENT_EMITTED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
+        log_event("RECONCILIATION_BATCH_COMPLETE", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
+        return out_event
+
+    def _exchange_truth(self, cycle_id: str) -> tuple[dict[str, float], dict[str, float], list[dict[str, Any]], list[dict[str, Any]]]:
+        adapter = self._exchange_adapter
+        if adapter is None:
+            return ({"USD": 0.0}, {}, [], [])
+
+        balances_raw = adapter.get_balances(cycle_id=cycle_id) if hasattr(adapter, "get_balances") else {}
+        open_orders_raw = adapter.get_open_orders(cycle_id=cycle_id) if hasattr(adapter, "get_open_orders") else []
+        trades_raw = adapter.get_trades(cycle_id=cycle_id) if hasattr(adapter, "get_trades") else []
+
+        balances = {str(k).upper(): round(float(v), 8) for k, v in sorted(dict(balances_raw).items())} if isinstance(balances_raw, Mapping) else {"USD": 0.0}
+
+        positions: dict[str, float] = {}
+        for key, value in balances.items():
+            if key in {"USD", "ZUSD"}:
+                continue
+            amount = round(float(value), 8)
+            if amount != 0.0:
+                positions[f"{key}USD"] = amount
+
+        open_orders: list[dict[str, Any]] = []
+        for item in list(open_orders_raw) if isinstance(open_orders_raw, list) else []:
+            if not isinstance(item, Mapping):
+                continue
+            open_orders.append(
+                {
+                    "pair": str(item.get("pair", "")).upper(),
+                    "side": str(item.get("side", "buy")).lower(),
+                    "size": round(float(item.get("size", item.get("vol", 0.0))), 8),
+                }
+            )
+        open_orders = sorted(open_orders, key=lambda x: (x["pair"], x["side"], x["size"]))
+
+        trades: list[dict[str, Any]] = []
+        for item in list(trades_raw) if isinstance(trades_raw, list) else []:
+            if not isinstance(item, Mapping):
+                continue
+            trades.append({str(k): item[k] for k in sorted(item)})
+        return balances, positions, open_orders, trades
+
+    def _classify_drift(self, *, balance_drift: float, position_drift: float, order_drift: int, exchange_trades: list[dict[str, Any]]) -> str:
+        if balance_drift <= self._balance_tolerance and position_drift <= self._position_tolerance and float(order_drift) <= self._order_tolerance:
+            return "NONE"
+        if balance_drift <= (self._balance_tolerance * 10) and position_drift <= self._position_tolerance and order_drift == 0:
+            return "FEE_ROUNDING"
+        if position_drift <= (self._position_tolerance * 10) and balance_drift <= (self._balance_tolerance * 10):
+            return "DUST"
+        if self._filled_order_ids and not exchange_trades:
+            return "MISSING_FILL"
+        return "CRITICAL"
 
     def handle_reconciliation_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != RECONCILIATION_STATE_EVENT:
+            return []
+        return []
+
+    def handle_exchange_reconciliation_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != EXCHANGE_RECONCILIATION_EVENT:
             return []
         return []

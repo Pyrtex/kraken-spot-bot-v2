@@ -5,7 +5,7 @@ from dataclasses import asdict
 from typing import Any
 
 from ..events.base import BaseEvent
-from ..events.types import GLOBAL_TRADING_STATE_EVENT, PERFORMANCE_METRICS_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIZED_ORDER_INTENT_EVENT
+from ..events.types import EXCHANGE_RECONCILIATION_EVENT, GLOBAL_TRADING_STATE_EVENT, PERFORMANCE_METRICS_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .models import GlobalTradingState
 from .state import GlobalTradingStateRef
@@ -18,6 +18,7 @@ class GlobalTradingStateEngine:
         self._manual_halt = bool(config.get("GLOBAL_MANUAL_HALT", False))
         self._risk_halt = False
         self._reconciliation_halt = False
+        self._reconciliation_reason = ""
         self._capital_halt = False
         self.state = state if state is not None else GlobalTradingStateRef()
 
@@ -33,6 +34,16 @@ class GlobalTradingStateEngine:
             return []
         payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
         self._reconciliation_halt = not bool(payload.get("equity_match", True))
+        self._reconciliation_reason = "RECONCILIATION" if self._reconciliation_halt else ""
+        return self._emit_from(event)
+
+    def handle_exchange_reconciliation_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != EXCHANGE_RECONCILIATION_EVENT:
+            return []
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        critical_halt = bool(payload.get("critical_halt", False))
+        self._reconciliation_halt = critical_halt
+        self._reconciliation_reason = "reconciliation_critical" if critical_halt else ""
         return self._emit_from(event)
 
     def handle_sized_order_intent_event(self, event: BaseEvent) -> list[BaseEvent]:
@@ -61,6 +72,7 @@ class GlobalTradingStateEngine:
         return {
             "risk_halt": self._risk_halt,
             "reconciliation_halt": self._reconciliation_halt,
+            "reconciliation_reason": self._reconciliation_reason,
             "capital_halt": self._capital_halt,
             "manual_halt": self._manual_halt,
             "state": {
@@ -73,6 +85,7 @@ class GlobalTradingStateEngine:
     def restore_state(self, state: dict[str, Any]) -> None:
         self._risk_halt = bool(state.get("risk_halt", False))
         self._reconciliation_halt = bool(state.get("reconciliation_halt", False))
+        self._reconciliation_reason = str(state.get("reconciliation_reason", ""))
         self._capital_halt = bool(state.get("capital_halt", False))
         self._manual_halt = bool(state.get("manual_halt", False))
         payload = dict(state.get("state", {}))
@@ -81,7 +94,6 @@ class GlobalTradingStateEngine:
             halt_reason=str(payload.get("halt_reason", "")),
             snapshot_hash=str(payload.get("snapshot_hash", "")),
         )
-
 
     def handle_global_state_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != GLOBAL_TRADING_STATE_EVENT:
@@ -106,7 +118,7 @@ class GlobalTradingStateEngine:
             if self._manual_halt:
                 halt_reason = "MANUAL"
             elif self._reconciliation_halt:
-                halt_reason = "RECONCILIATION"
+                halt_reason = self._reconciliation_reason or "RECONCILIATION"
             elif self._risk_halt:
                 halt_reason = "RISK"
             elif self._capital_halt:
@@ -123,6 +135,7 @@ class GlobalTradingStateEngine:
                 "manual_halt": self._manual_halt,
                 "risk_halt": self._risk_halt,
                 "reconciliation_halt": self._reconciliation_halt,
+                "reconciliation_reason": self._reconciliation_reason,
                 "capital_halt": self._capital_halt,
                 "source_event": event.event_type,
             },

@@ -5,7 +5,7 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
+from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EXCHANGE_RECONCILIATION_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
@@ -143,6 +143,7 @@ def main() -> int:
     bus.register_handler(SIZED_ORDER_INTENT_EVENT, global_state_engine.handle_sized_order_intent_event)
     bus.register_handler(EXPOSURE_VALIDATED_EVENT, broker_engine.handle_exposure_validated_event)
     bus.register_handler(BROKER_ORDER_EVENT, order_lifecycle_engine.handle_broker_event)
+    bus.register_handler(BROKER_ORDER_EVENT, reconciliation_engine.handle_broker_order_event)
     bus.register_handler(ORDER_LIFECYCLE_EVENT, order_lifecycle_engine.handle_lifecycle_event)
     bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
@@ -163,17 +164,19 @@ def main() -> int:
     if bool(config.get("PERSISTENCE_ENABLE", True)):
         bus.register_handler(RECONCILIATION_STATE_EVENT, persistence_engine.handle_reconciliation_event)
     bus.register_handler(RECONCILIATION_STATE_EVENT, global_state_engine.handle_reconciliation_event)
+    bus.register_handler(EXCHANGE_RECONCILIATION_EVENT, reconciliation_engine.handle_exchange_reconciliation_event)
+    bus.register_handler(EXCHANGE_RECONCILIATION_EVENT, global_state_engine.handle_exchange_reconciliation_event)
     bus.register_handler(GLOBAL_TRADING_STATE_EVENT, global_state_engine.handle_global_state_event)
     if bool(config.get("PERSISTENCE_ENABLE", True)):
         bus.register_handler(PERSISTENCE_STATE_EVENT, persistence_engine.handle_persistence_state_event)
 
     if bool(config.require("STRICT_CONFIG")):
         broker_engine.validate_startup()
-        required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT, EXPOSURE_VALIDATED_EVENT, BROKER_ORDER_EVENT, ORDER_LIFECYCLE_EVENT, EXECUTION_EVENT, RECONCILIATION_STATE_EVENT, GLOBAL_TRADING_STATE_EVENT]
+        required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT, EXPOSURE_VALIDATED_EVENT, BROKER_ORDER_EVENT, ORDER_LIFECYCLE_EVENT, EXECUTION_EVENT, RECONCILIATION_STATE_EVENT, EXCHANGE_RECONCILIATION_EVENT, GLOBAL_TRADING_STATE_EVENT]
         if bool(config.get("PERSISTENCE_ENABLE", True)):
             required.extend([PERSISTENCE_STATE_EVENT])
         if bool(config.get("STRICT_EVENTS", False)):
-            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT, RISK_STATE_EVENT, EXPOSURE_VALIDATED_EVENT, BROKER_ORDER_EVENT, ORDER_LIFECYCLE_EVENT, RECONCILIATION_STATE_EVENT, GLOBAL_TRADING_STATE_EVENT])
+            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT, RISK_STATE_EVENT, EXPOSURE_VALIDATED_EVENT, BROKER_ORDER_EVENT, ORDER_LIFECYCLE_EVENT, RECONCILIATION_STATE_EVENT, EXCHANGE_RECONCILIATION_EVENT, GLOBAL_TRADING_STATE_EVENT])
             if bool(config.get("PERSISTENCE_ENABLE", True)):
                 required.extend([PERSISTENCE_STATE_EVENT])
         bus.ensure_handlers(required)

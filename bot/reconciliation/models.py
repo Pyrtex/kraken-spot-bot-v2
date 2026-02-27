@@ -48,3 +48,41 @@ class ReconciliationState:
             "metadata": self.metadata,
         }
         return f"ReconciliationState({json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str)})"
+
+
+@dataclass(frozen=True)
+class ReconciliationReport:
+    cycle_id: str
+    snapshot_hash: str
+
+    balances_match: bool
+    positions_match: bool
+    open_orders_match: bool
+
+    balance_drift: float
+    position_drift: float
+    order_drift: int
+
+    drift_classification: str
+    metadata: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "balance_drift", round(float(self.balance_drift), 8))
+        object.__setattr__(self, "position_drift", round(float(self.position_drift), 8))
+        object.__setattr__(self, "order_drift", int(self.order_drift))
+        object.__setattr__(self, "metadata", copy.deepcopy(self.metadata))
+
+    def __repr__(self) -> str:
+        payload = {
+            "cycle_id": self.cycle_id,
+            "snapshot_hash": self.snapshot_hash,
+            "balances_match": self.balances_match,
+            "positions_match": self.positions_match,
+            "open_orders_match": self.open_orders_match,
+            "balance_drift": self.balance_drift,
+            "position_drift": self.position_drift,
+            "order_drift": self.order_drift,
+            "drift_classification": self.drift_classification,
+            "metadata": self.metadata,
+        }
+        return f"ReconciliationReport({json.dumps(payload, sort_keys=True, separators=(',', ':'), default=str)})"
