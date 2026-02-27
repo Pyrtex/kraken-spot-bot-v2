@@ -5,7 +5,7 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, EQUITY_METRICS_EVENT, EventBus, EXECUTION_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
+from .events import BaseEvent, EQUITY_METRICS_EVENT, EventBus, EXECUTION_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, PERFORMANCE_METRICS_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
@@ -14,6 +14,7 @@ from .oms import OMSEngine
 from .equity import EquityEngine
 from .mtm import MTMEngine
 from .strategy import StrategyEngine
+from .performance import PerformanceEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
 from .exchange.kraken_client import KrakenClient
@@ -91,6 +92,7 @@ def main() -> int:
     oms_engine = OMSEngine(config)
     equity_engine = EquityEngine(config)
     mtm_engine = MTMEngine()
+    performance_engine = PerformanceEngine(config)
     bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
     bus.register_handler(MARKET_EVENT, mtm_engine.handle_market_event)
     bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
@@ -99,13 +101,14 @@ def main() -> int:
     bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
     bus.register_handler(MTM_PRICE_EVENT, equity_engine.handle_mtm_price_event)
-    bus.register_handler(EQUITY_METRICS_EVENT, equity_engine.handle_equity_metrics_event)
+    bus.register_handler(EQUITY_METRICS_EVENT, performance_engine.handle_equity_metrics_event)
+    bus.register_handler(PERFORMANCE_METRICS_EVENT, performance_engine.handle_performance_event)
 
     if bool(config.require("STRICT_CONFIG")):
         broker_engine.validate_startup()
         required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, EXECUTION_EVENT]
         if bool(config.get("STRICT_EVENTS", False)):
-            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT])
+            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT])
         bus.ensure_handlers(required)
 
     poll_interval = max(1, min(timeframes))
