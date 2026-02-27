@@ -5,7 +5,7 @@ from typing import Any
 from collections.abc import Mapping
 
 from ..events.base import BaseEvent
-from ..events.types import EQUITY_METRICS_EVENT, PORTFOLIO_ACCOUNTED_EVENT
+from ..events.types import EQUITY_METRICS_EVENT, MTM_PRICE_EVENT, PORTFOLIO_ACCOUNTED_EVENT
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .models import EquityMetrics
 
@@ -15,6 +15,7 @@ class EquityEngine:
         self._config = config
         self._initial_cash = round(float(config.get("INITIAL_CASH_USD", 0.0)), 8)
         self._positions: dict[str, float] = {}
+        self._mark_prices: dict[str, float] = {}
 
     def handle_portfolio_accounted_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PORTFOLIO_ACCOUNTED_EVENT:
@@ -33,7 +34,7 @@ class EquityEngine:
         else:
             self._positions[pair] = position_size
 
-        gross_position_value = round(sum(abs(size) * 1.0 for _, size in sorted(self._positions.items())), 8)
+        gross_position_value = round(sum(abs(size) * self._mark_prices.get(pair_symbol, 0.0) for pair_symbol, size in sorted(self._positions.items())), 8)
         unrealized_pnl = 0.0
         realized_pnl = round(self._initial_cash - cash_usd, 8)
         total_equity = round(cash_usd + gross_position_value, 8)
@@ -120,6 +121,30 @@ class EquityEngine:
         )
 
         return [eq_event]
+
+
+    def handle_mtm_price_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != MTM_PRICE_EVENT:
+            return []
+
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        pair = str(payload.get("pair", "")).upper()
+        price = round(float(payload.get("price", 0.0)), 8)
+        snapshot_hash = str(payload.get("snapshot_hash", event.snapshot_hash or ""))
+        self._mark_prices[pair] = price
+
+        log_event(
+            "EQUITY_MARK_PRICE_UPDATED",
+            module="equity",
+            cycle_id=event.cycle_id,
+            snapshot_hash=snapshot_hash,
+            total_equity=0.0,
+            exposure_ratio=0.0,
+            pair=pair,
+            side="MARK",
+            price=price,
+        )
+        return []
 
     def handle_equity_metrics_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != EQUITY_METRICS_EVENT:
