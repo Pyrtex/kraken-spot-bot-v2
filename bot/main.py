@@ -8,8 +8,8 @@ from .control.fsm import resolve_control_state
 from .events import BaseEvent, EventBus, EXECUTION_EVENT, MARKET_EVENT, ORDER_INTENT_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
-from .execution import ExecutionEngine
 from .risk import RiskEngine
+from .broker import BrokerEngine
 from .strategy import StrategyEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
@@ -55,15 +55,6 @@ def main() -> int:
     strategy_engine = StrategyEngine(config)
     portfolio_engine = PortfolioEngine(config)
     risk_engine = RiskEngine(config)
-    execution_engine = ExecutionEngine(config)
-    bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
-    bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
-    bus.register_handler(PORTFOLIO_UPDATE_EVENT, risk_engine.handle_portfolio_update_event)
-    bus.register_handler(ORDER_INTENT_EVENT, execution_engine.handle_order_intent_event)
-    bus.register_handler(EXECUTION_EVENT, execution_engine.handle_execution_event)
-
-    if bool(config.require("STRICT_CONFIG")):
-        bus.ensure_handlers([MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, EXECUTION_EVENT])
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
@@ -92,6 +83,17 @@ def main() -> int:
     )
     pairs = rotation["active_pairs"]
     cluster_by_pair = {item["symbol"]: item["cluster"] for item in universe_payload["pairs"]}
+
+    broker_engine = BrokerEngine(config, allowed_pairs=pairs)
+    bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
+    bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
+    bus.register_handler(PORTFOLIO_UPDATE_EVENT, risk_engine.handle_portfolio_update_event)
+    bus.register_handler(ORDER_INTENT_EVENT, broker_engine.handle_order_intent_event)
+    bus.register_handler(EXECUTION_EVENT, broker_engine.handle_execution_event)
+
+    if bool(config.require("STRICT_CONFIG")):
+        broker_engine.validate_startup()
+        bus.ensure_handlers([MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, EXECUTION_EVENT])
 
     poll_interval = max(1, min(timeframes))
     max_cycles = int(config.require("BOT_MAX_CYCLES"))
