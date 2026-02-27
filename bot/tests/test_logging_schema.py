@@ -48,11 +48,12 @@ def test_log_schema_shape_for_main_events(capsys):
     assert any(item['event'] == 'CONFIG_FINAL' for item in events)
     assert any(item['event'] == 'CONTROL_INPUTS' for item in events)
     assert any(item['event'] == 'CONTROL_FINAL' for item in events)
+    assert any(item['event'] == 'EVENT_DISPATCHED' for item in events)
 
     cycle_ids = {event['cycle_id'] for event in events}
     assert len(cycle_ids) >= 1
 
-    required_hash_events = {'ENV_BOOTSTRAP', 'CONFIG_FINAL', 'CONTROL_INPUTS', 'CONTROL_FINAL', 'MTF_CYCLE_START', 'MTF_DUE', 'MTF_FETCH', 'MTF_CACHE_UPDATE', 'MTF_SKIP'}
+    required_hash_events = {'ENV_BOOTSTRAP', 'CONFIG_FINAL', 'CONTROL_INPUTS', 'CONTROL_FINAL', 'MTF_CYCLE_START', 'MTF_DUE', 'EVENT_ENQUEUED', 'EVENT_DISPATCHED'}
     for event in events:
         assert validate_log_schema(event)
         if event['event'] in required_hash_events:

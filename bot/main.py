@@ -5,12 +5,11 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .data.candle_cache import CandleCache
-from .exchange.kraken_client import KrakenClient
+from .events import BaseEvent, EventBus, MARKET_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
-from .strategy import StrategyEngine
+from .exchange.kraken_client import KrakenClient
 
 
 def main() -> int:
@@ -43,9 +42,7 @@ def main() -> int:
         due_margin_seconds=int(config.require("MTF_DUE_MARGIN_SECONDS")),
         scheduler_margin_seconds=int(config.require("CANDLE_SCHEDULER_MARGIN_SECONDS")),
     )
-    cache = CandleCache()
-    client = KrakenClient(max_rps=int(config.require("KRAKEN_MAX_RPS")), timeout_seconds=int(config.require("KRAKEN_TIMEOUT_SECONDS")))
-    strategy = StrategyEngine()
+    bus = EventBus()
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
@@ -53,7 +50,9 @@ def main() -> int:
             for symbol in list(config.require("CORE_PAIRS"))
         }
     else:
+        client = KrakenClient(max_rps=int(config.require("KRAKEN_MAX_RPS")), timeout_seconds=int(config.require("KRAKEN_TIMEOUT_SECONDS")))
         asset_pairs = client.get_asset_pairs(cycle_id=startup_cycle_id)
+
     universe_payload = build_universe(
         asset_pairs,
         exclude_pairs=list(config.require("UNIVERSE_EXCLUDE_PAIRS")),
@@ -71,7 +70,7 @@ def main() -> int:
         cycle_id=startup_cycle_id,
     )
     pairs = rotation["active_pairs"]
-    cluster_by_pair = {item["symbol"]: item["cluster"] for item in universe_payload["pairs"]}
+
     poll_interval = max(1, min(timeframes))
     max_cycles = int(config.require("BOT_MAX_CYCLES"))
     cycles_done = 0
@@ -107,34 +106,24 @@ def main() -> int:
                 "due_close_ts": due.due_close_ts,
             }
             log_event("MTF_DUE", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(due_payload), **due_payload)
-
-            if not cache.should_fetch(due.pair, due.timeframe, due_start_ts=due.due_start_ts):
-                skip_payload = {"pair": due.pair, "timeframe": due.timeframe, "reason": "duplicate_window"}
-                log_event("MTF_SKIP", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(skip_payload), **skip_payload)
-                continue
-
-            fetch_payload = {"pair": due.pair, "timeframe": due.timeframe}
-            log_event("MTF_FETCH", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(fetch_payload), **fetch_payload)
-
-            candles = client.get_ohlc(pair=due.pair, interval=max(1, due.timeframe // 60), cycle_id=cycle_id)
-            entry = cache.update(pair=due.pair, timeframe=due.timeframe, fetch_ts=now_ts, candles=candles)
-
-            update_payload = {
+            event_payload = {
                 "pair": due.pair,
                 "timeframe": due.timeframe,
-                "last_fetch_ts": entry.last_fetch_ts,
-                "last_complete_candle_ts": entry.last_complete_candle_ts,
+                "due_start_ts": due.due_start_ts,
+                "due_close_ts": due.due_close_ts,
             }
-            log_event("MTF_CACHE_UPDATE", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(update_payload), **update_payload)
+            bus.publish(
+                BaseEvent(
+                    event_id="",
+                    event_type=MARKET_EVENT,
+                    timestamp=due.due_close_ts,
+                    cycle_id=cycle_id,
+                    snapshot_hash="",
+                    payload=event_payload,
+                )
+            )
 
-        signals = strategy.evaluate(
-            active_pairs=pairs,
-            timeframe=int(config.require("PRIMARY_TIMEFRAME")),
-            cache=cache,
-            cluster_by_pair=cluster_by_pair,
-            cycle_id=cycle_id,
-        )
-        _ = signals
+        bus.process_queue()
 
         cycles_done += 1
         if max_cycles <= 0 or cycles_done < max_cycles:
