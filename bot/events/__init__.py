@@ -2,6 +2,7 @@ from .base import BaseEvent
 from .event_bus import EventBus
 from .types import (
     EQUITY_METRICS_EVENT,
+    EXPOSURE_VALIDATED_EVENT,
     EXECUTION_EVENT,
     MARKET_EVENT,
     MTM_PRICE_EVENT,
@@ -18,6 +19,7 @@ from .types import (
 __all__ = [
     "BaseEvent",
     "EQUITY_METRICS_EVENT",
+    "EXPOSURE_VALIDATED_EVENT",
     "EventBus",
     "MARKET_EVENT",
     "MTM_PRICE_EVENT",

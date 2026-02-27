@@ -5,7 +5,7 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, EQUITY_METRICS_EVENT, EventBus, EXECUTION_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, PERFORMANCE_METRICS_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
+from .events import BaseEvent, EQUITY_METRICS_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, PERFORMANCE_METRICS_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
@@ -17,6 +17,7 @@ from .strategy import StrategyEngine
 from .performance import PerformanceEngine
 from .risk_guard import RiskGuardEngine, RiskGuardState
 from .capital import CapitalAllocationEngine
+from .exposure import ExposureControlEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
 from .exchange.kraken_client import KrakenClient
@@ -98,16 +99,20 @@ def main() -> int:
     performance_engine = PerformanceEngine(config)
     risk_guard_engine = RiskGuardEngine(config, state=risk_guard_state)
     capital_engine = CapitalAllocationEngine(config)
+    exposure_engine = ExposureControlEngine(config)
     bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
     bus.register_handler(MARKET_EVENT, mtm_engine.handle_market_event)
     bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
     bus.register_handler(PORTFOLIO_UPDATE_EVENT, risk_engine.handle_portfolio_update_event)
     bus.register_handler(ORDER_INTENT_EVENT, capital_engine.handle_order_intent_event)
-    bus.register_handler(SIZED_ORDER_INTENT_EVENT, broker_engine.handle_sized_order_intent_event)
+    bus.register_handler(SIZED_ORDER_INTENT_EVENT, exposure_engine.handle_sized_order_intent_event)
+    bus.register_handler(EXPOSURE_VALIDATED_EVENT, broker_engine.handle_exposure_validated_event)
     bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
     bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
+    bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, exposure_engine.handle_portfolio_accounted_event)
     bus.register_handler(MTM_PRICE_EVENT, equity_engine.handle_mtm_price_event)
     bus.register_handler(EQUITY_METRICS_EVENT, performance_engine.handle_equity_metrics_event)
+    bus.register_handler(EQUITY_METRICS_EVENT, exposure_engine.handle_equity_metrics_event)
     bus.register_handler(PERFORMANCE_METRICS_EVENT, capital_engine.handle_performance_metrics_event)
     bus.register_handler(PERFORMANCE_METRICS_EVENT, risk_guard_engine.handle_performance_metrics_event)
     bus.register_handler(RISK_STATE_EVENT, capital_engine.handle_risk_state_event)
@@ -115,9 +120,9 @@ def main() -> int:
 
     if bool(config.require("STRICT_CONFIG")):
         broker_engine.validate_startup()
-        required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT, EXECUTION_EVENT]
+        required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT, EXPOSURE_VALIDATED_EVENT, EXECUTION_EVENT]
         if bool(config.get("STRICT_EVENTS", False)):
-            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT, RISK_STATE_EVENT])
+            required.extend([PORTFOLIO_ACCOUNTED_EVENT, MTM_PRICE_EVENT, EQUITY_METRICS_EVENT, PERFORMANCE_METRICS_EVENT, RISK_STATE_EVENT, EXPOSURE_VALIDATED_EVENT])
         bus.ensure_handlers(required)
 
     poll_interval = max(1, min(timeframes))

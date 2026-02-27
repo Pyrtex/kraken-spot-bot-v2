@@ -5,7 +5,7 @@ from typing import Any
 from collections.abc import Mapping
 
 from ..events.base import BaseEvent
-from ..events.types import EXECUTION_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
+from ..events.types import EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .kraken_adapter import KrakenBrokerAdapter
@@ -51,14 +51,20 @@ class BrokerEngine:
             return []
         return self._handle_intent_event(event)
 
+    def handle_exposure_validated_event(self, event: BaseEvent) -> list[BaseEvent]:
+        if event.event_type != EXPOSURE_VALIDATED_EVENT:
+            return []
+        return self._handle_intent_event(event)
+
     def _handle_intent_event(self, event: BaseEvent) -> list[BaseEvent]:
         payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
         pair = str(payload.get("pair", "")).upper()
         direction = str(payload.get("direction", "FLAT")).upper()
         cluster = str(payload.get("cluster", "other"))
         target_size = round(float(payload.get("target_size", 0.0)), 8)
-        notional_usd = round(float(payload.get("notional_usd", 0.0)), 8)
+        notional_usd = round(float(payload.get("approved_notional", payload.get("notional_usd", 0.0))), 8)
         risk_allowed = bool(payload.get("risk_allowed", False))
+        blocked_reason = payload.get("blocked_reason")
         source_snapshot_hash = str(payload.get("snapshot_hash", event.snapshot_hash or ""))
 
         side = "buy" if direction == "LONG" else "sell"
@@ -84,7 +90,7 @@ class BrokerEngine:
             mode=self._mode,
         )
 
-        blocked_code = self._gate_block_reason(pair=pair, direction=direction, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed)
+        blocked_code = self._gate_block_reason(pair=pair, direction=direction, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed, blocked_reason=blocked_reason)
         if blocked_code is not None:
             result = BrokerResult(
                 ok=False,
@@ -184,9 +190,11 @@ class BrokerEngine:
         )
         return []
 
-    def _gate_block_reason(self, *, pair: str, direction: str, size: float, notional_usd: float, risk_allowed: bool) -> str | None:
+    def _gate_block_reason(self, *, pair: str, direction: str, size: float, notional_usd: float, risk_allowed: bool, blocked_reason: str | None = None) -> str | None:
         if direction == "FLAT":
             return None
+        if blocked_reason:
+            return str(blocked_reason)
         if (not self._risk_guard_state.trading_allowed) and direction != "FLAT":
             return "risk_guard_halt"
         if not risk_allowed:
