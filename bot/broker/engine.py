@@ -107,43 +107,55 @@ class BrokerEngine:
             mode=self._mode,
         )
 
-        blocked_code = self._gate_block_reason(pair=pair, direction=direction, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed, blocked_reason=blocked_reason)
-        if blocked_code is not None:
-            result = BrokerResult(
-                ok=False,
-                mode=self._mode if self._mode in {"DRY_RUN", "LIVE"} else "DRY_RUN",
-                order=order,
-                fills=[],
-                error_code=blocked_code,
-                error_message=blocked_code,
-                snapshot_hash=compute_snapshot_hash({"blocked": blocked_code, "order": asdict(order), "cycle_id": event.cycle_id}),
-                cycle_id=event.cycle_id,
-                cluster=cluster,
-            )
+        if self._is_flat(payload):
+            result = self._flat_noop_result(order=order, cycle_id=event.cycle_id, cluster=cluster, source_snapshot_hash=source_snapshot_hash)
             log_event(
-                "BROKER_BLOCKED",
+                "BROKER_FLAT_NOOP",
                 module="broker",
                 cycle_id=event.cycle_id,
                 snapshot_hash=result.snapshot_hash,
                 pair=pair,
                 direction=direction,
                 cluster=cluster,
-                reason=blocked_code,
-                error_code=blocked_code,
             )
         else:
-            if self._mode == "LIVE":
-                result = self._live_execute(order=order, cycle_id=event.cycle_id, cluster=cluster, source_snapshot_hash=source_snapshot_hash)
-            else:
-                result = self._dry_run_execute(
+            blocked_code = self._gate_block_reason(pair=pair, direction=direction, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed, blocked_reason=blocked_reason)
+            if blocked_code is not None:
+                result = BrokerResult(
+                    ok=False,
+                    mode=self._mode if self._mode in {"DRY_RUN", "LIVE"} else "DRY_RUN",
                     order=order,
+                    fills=[],
+                    error_code=blocked_code,
+                    error_message=blocked_code,
+                    snapshot_hash=compute_snapshot_hash({"blocked": blocked_code, "order": asdict(order), "cycle_id": event.cycle_id}),
                     cycle_id=event.cycle_id,
                     cluster=cluster,
-                    direction=direction,
-                    source_snapshot_hash=source_snapshot_hash,
-                    notional_usd=notional_usd,
-                    payload=payload,
                 )
+                log_event(
+                    "BROKER_BLOCKED",
+                    module="broker",
+                    cycle_id=event.cycle_id,
+                    snapshot_hash=result.snapshot_hash,
+                    pair=pair,
+                    direction=direction,
+                    cluster=cluster,
+                    reason=blocked_code,
+                    error_code=blocked_code,
+                )
+            else:
+                if self._mode == "LIVE":
+                    result = self._live_execute(order=order, cycle_id=event.cycle_id, cluster=cluster, source_snapshot_hash=source_snapshot_hash)
+                else:
+                    result = self._dry_run_execute(
+                        order=order,
+                        cycle_id=event.cycle_id,
+                        cluster=cluster,
+                        direction=direction,
+                        source_snapshot_hash=source_snapshot_hash,
+                        notional_usd=notional_usd,
+                        payload=payload,
+                    )
 
         broker_order_payload = {
             "order_id": order.client_order_id,
@@ -207,6 +219,32 @@ class BrokerEngine:
             cluster=str(payload.get("cluster", "other")),
         )
         return []
+
+    def _is_flat(self, payload: dict[str, Any]) -> bool:
+        direction = str(payload.get("direction", "FLAT")).upper()
+        size = abs(round(float(payload.get("target_size", 0.0)), 8))
+        notional = abs(round(float(payload.get("approved_notional", payload.get("notional_usd", 0.0))), 8))
+        return direction == "FLAT" or size == 0.0 or notional == 0.0
+
+    def _flat_noop_result(self, *, order: BrokerOrder, cycle_id: str, cluster: str, source_snapshot_hash: str) -> BrokerResult:
+        snapshot_hash = compute_snapshot_hash({
+            "flat_noop": True,
+            "order": asdict(order),
+            "cycle_id": cycle_id,
+            "source_snapshot_hash": source_snapshot_hash,
+            "cluster": cluster,
+        })
+        return BrokerResult(
+            ok=True,
+            mode="DRY_RUN" if self._mode != "LIVE" else "LIVE",
+            order=order,
+            fills=[],
+            error_code=None,
+            error_message=None,
+            snapshot_hash=snapshot_hash,
+            cycle_id=cycle_id,
+            cluster=cluster,
+        )
 
     def _gate_block_reason(self, *, pair: str, direction: str, size: float, notional_usd: float, risk_allowed: bool, blocked_reason: str | None = None) -> str | None:
         if direction == "FLAT":
