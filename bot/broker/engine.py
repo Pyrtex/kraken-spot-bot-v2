@@ -5,7 +5,7 @@ from typing import Any
 from collections.abc import Mapping
 
 from ..events.base import BaseEvent
-from ..events.types import EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
+from ..events.types import BROKER_ORDER_EVENT, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .kraken_adapter import KrakenBrokerAdapter
@@ -129,32 +129,32 @@ class BrokerEngine:
                     notional_usd=notional_usd,
                 )
 
-        exec_payload = {
-            "ok": result.ok,
-            "mode": result.mode,
+        broker_order_payload = {
+            "order_id": order.client_order_id,
             "pair": pair,
             "direction": direction,
-            "executed_size": result.fills[0].size if result.fills else 0.0,
-            "fill_price": result.fills[0].price if result.fills else 0.0,
-            "notional_usd": result.fills[0].cost_usd if result.fills else notional_usd,
-            "execution_type": result.mode,
             "cluster": cluster,
+            "mode": result.mode,
+            "ok": result.ok,
+            "status": "FILLED" if result.ok else ("CANCELED" if direction == "FLAT" else "REJECTED"),
+            "original_size": order.size,
+            "fills": [asdict(fill) for fill in result.fills],
             "error_code": result.error_code,
             "error_message": result.error_message,
             "snapshot_hash": result.snapshot_hash,
             "broker": asdict(result),
         }
-        exec_event = BaseEvent(
+        broker_order_event = BaseEvent(
             event_id="",
-            event_type=EXECUTION_EVENT,
+            event_type=BROKER_ORDER_EVENT,
             timestamp=event.timestamp,
             cycle_id=event.cycle_id,
             snapshot_hash=result.snapshot_hash,
-            payload=exec_payload,
+            payload=broker_order_payload,
         )
 
         log_event(
-            "EXECUTION_EVENT_EMITTED",
+            "BROKER_ORDER_EMITTED",
             module="broker",
             cycle_id=event.cycle_id,
             snapshot_hash=result.snapshot_hash,
@@ -175,7 +175,7 @@ class BrokerEngine:
             cluster=cluster,
         )
 
-        return [exec_event]
+        return [broker_order_event]
 
     def handle_execution_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != EXECUTION_EVENT:

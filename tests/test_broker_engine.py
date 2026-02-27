@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from bot.broker import BrokerEngine
-from bot.events import BaseEvent, EventBus, EXECUTION_EVENT, ORDER_INTENT_EVENT
+from bot.events import BROKER_ORDER_EVENT, BaseEvent, EventBus, ORDER_INTENT_EVENT
 
 
 class _Config(dict):
@@ -52,19 +52,18 @@ def _intent_event(*, pair: str = "BTCUSD", direction: str = "LONG", risk_allowed
     )
 
 
-def test_dry_run_emits_execution_event():
+def test_dry_run_emits_broker_order_event():
     engine = BrokerEngine(_config(), allowed_pairs=["BTCUSD"])
     out = engine.handle_order_intent_event(_intent_event())
     assert len(out) == 1
-    assert out[0].event_type == EXECUTION_EVENT
+    assert out[0].event_type == BROKER_ORDER_EVENT
     assert out[0].payload["mode"] == "DRY_RUN"
 
 
-def test_blocked_intent_emits_failed_execution_event():
+def test_blocked_intent_emits_failed_broker_order_event():
     engine = BrokerEngine(_config(), allowed_pairs=["BTCUSD"])
     out = engine.handle_order_intent_event(_intent_event(risk_allowed=False))
     assert out[0].payload["ok"] is False
-    assert out[0].payload["executed_size"] == 0.0
     assert out[0].payload["error_code"] == "risk_disallowed"
 
 
@@ -100,14 +99,14 @@ def test_live_mode_requires_confirmation_token():
         engine.validate_startup()
 
 
-def test_event_routing_completeness_order_intent_to_execution():
+def test_event_routing_completeness_order_intent_to_broker_order_event():
     engine = BrokerEngine(_config(), allowed_pairs=["BTCUSD"])
     bus = EventBus(strict_events=True)
     bus.register_handler(ORDER_INTENT_EVENT, engine.handle_order_intent_event)
-    bus.register_handler(EXECUTION_EVENT, engine.handle_execution_event)
+    bus.register_handler(BROKER_ORDER_EVENT, engine.handle_execution_event)
     bus.publish(_intent_event())
     stream = bus.process_queue()
-    assert [item.event_type for item in stream] == [ORDER_INTENT_EVENT, EXECUTION_EVENT]
+    assert [item.event_type for item in stream] == [ORDER_INTENT_EVENT, BROKER_ORDER_EVENT]
 
 
 def test_snapshot_hash_propagation():
