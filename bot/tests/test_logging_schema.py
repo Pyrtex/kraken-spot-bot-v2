@@ -23,6 +23,9 @@ def test_config_final_logs_normalized_preset(capsys):
     events = [json.loads(line) for line in out]
     config_final = [item for item in events if item['event'] == 'CONFIG_FINAL'][0]
     assert config_final['payload']['effective_config']['STRATEGY_PRESET'] == 'SCALPING'
+    assert config_final['payload']['effective_config']['MTF_TIMEFRAMES'] == [999999]
+    assert isinstance(config_final['payload']['effective_config']['KRAKEN_MAX_RPS'], int)
+    assert isinstance(config_final['payload']['effective_config']['MIN_NOTIONAL_USD'], float)
 
 
 def test_log_schema_shape_for_main_events(capsys):

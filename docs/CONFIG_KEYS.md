@@ -27,7 +27,7 @@ Unknown keys are rejected when `STRICT_CONFIG=true` (default).
 - `KRAKEN_TIMEOUT_SECONDS` (int, default `10`)
 - `CANDLE_SCHEDULER_MARGIN_SECONDS` (int, default `1`)
 - `MTF_DUE_MARGIN_SECONDS` (int, default `2`)
-- `MTF_TIMEFRAMES` (list[str], default `60,300,900`)
+- `MTF_TIMEFRAMES` (list[int], default `60,300,900`)
 - `PRIMARY_TIMEFRAME` (int, default `300`)
 - `BOT_MAX_CYCLES` (int, default `0` for continuous run)
 

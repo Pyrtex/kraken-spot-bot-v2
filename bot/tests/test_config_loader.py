@@ -77,6 +77,33 @@ def test_type_validation_bool_int_float_liststr(clean_files):
     assert cfg.get('CORE_PAIRS') == ['BTCUSD', 'ETHUSD']
 
 
+def test_timeframes_cast_from_string_list(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('MTF_TIMEFRAMES=["60","300","900"]\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('MTF_TIMEFRAMES') == [60, 300, 900]
+    assert all(isinstance(v, int) for v in cfg.get('MTF_TIMEFRAMES'))
+
+
+def test_timeframes_cast_from_csv_string(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('MTF_TIMEFRAMES=60,300,900\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('MTF_TIMEFRAMES') == [60, 300, 900]
+
+
+def test_invalid_numeric_raises(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('KRAKEN_MAX_RPS=abc\n')
+
+    with pytest.raises(ConfigValidationError):
+        BotConfig.load()
+
+
 def test_preset_validation_in_config_loader(clean_files):
     env_path, _ = clean_files
     env_path.write_text('STRATEGY_PRESET=INVALID_PRESET\n')

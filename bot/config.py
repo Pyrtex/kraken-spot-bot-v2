@@ -48,7 +48,7 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "KRAKEN_MAX_RPS": ("int", 2),
     "KRAKEN_TIMEOUT_SECONDS": ("int", 10),
     "PRIMARY_TIMEFRAME": ("int", 300),
-    "MTF_TIMEFRAMES": ("list[str]", ["60", "300", "900"]),
+    "MTF_TIMEFRAMES": ("list[int]", [60, 300, 900]),
     "MTF_DUE_MARGIN_SECONDS": ("int", 2),
     "CANDLE_SCHEDULER_MARGIN_SECONDS": ("int", 1),
     "BOT_MAX_CYCLES": ("int", 0),
@@ -157,6 +157,8 @@ def _coerce(kind: str, raw: Any, key: str) -> Any:
         return _coerce_float(raw, key)
     if kind == "list[str]":
         return _coerce_list_str(raw, key)
+    if kind == "list[int]":
+        return _coerce_list_int(raw, key)
     if kind == "preset":
         try:
             preset = parse_preset(str(raw))
@@ -220,6 +222,25 @@ def _coerce_list_str(value: Any, key: str) -> list[str]:
         return [item.strip().upper() for item in text.split(",") if item.strip()]
 
     raise ConfigValidationError(f"{key} must be list[str]")
+
+
+def _coerce_list_int(value: Any, key: str) -> list[int]:
+    if isinstance(value, list):
+        return [_coerce_int(item, key) for item in value]
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ConfigValidationError(f"{key} must be list[int]") from exc
+            return _coerce_list_int(parsed, key)
+        return [_coerce_int(item.strip(), key) for item in text.split(",") if item.strip()]
+
+    raise ConfigValidationError(f"{key} must be list[int]")
 
 
 def _is_sensitive_key(key: str) -> bool:

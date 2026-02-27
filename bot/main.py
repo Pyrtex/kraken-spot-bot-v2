@@ -11,10 +11,6 @@ from .scheduler.mtf_scheduler import MTFScheduler
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 
 
-def _parse_timeframes(raw: list[str]) -> list[int]:
-    return [int(item) for item in raw]
-
-
 def main() -> int:
     try:
         config = BotConfig.load()
@@ -38,7 +34,7 @@ def main() -> int:
     config_payload = {"effective_config": config.as_dict(redacted=True)}
     log_event("CONFIG_FINAL", module="config", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash(config_payload["effective_config"]), **config_payload)
 
-    timeframes = _parse_timeframes(config.require("MTF_TIMEFRAMES"))
+    timeframes = list(config.require("MTF_TIMEFRAMES"))
     scheduler = MTFScheduler(
         timeframes=timeframes,
         primary_timeframe=int(config.require("PRIMARY_TIMEFRAME")),
