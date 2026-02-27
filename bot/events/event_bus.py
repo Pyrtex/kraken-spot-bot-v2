@@ -136,6 +136,12 @@ class EventBus:
             self.publish(event)
         return self.process_queue()
 
+
+    def ensure_handlers(self, event_types: list[str]) -> None:
+        missing = [event_type for event_type in event_types if len(self._handlers.get(event_type, [])) == 0]
+        if missing:
+            raise RuntimeError(f"Missing handlers for event types: {missing}")
+
     def _with_event_id(self, event: BaseEvent) -> BaseEvent:
         self._event_index += 1
         generated_event_id = f"{event.cycle_id}-{event.event_type}-{self._event_index}"

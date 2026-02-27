@@ -5,9 +5,10 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, EventBus, MARKET_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
+from .events import BaseEvent, EventBus, MARKET_EVENT, ORDER_INTENT_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
+from .risk import RiskEngine
 from .strategy import StrategyEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
@@ -52,9 +53,14 @@ def main() -> int:
     )
     strategy_engine = StrategyEngine(config)
     portfolio_engine = PortfolioEngine(config)
+    risk_engine = RiskEngine(config)
     bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
     bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
-    bus.register_handler(PORTFOLIO_UPDATE_EVENT, portfolio_engine.handle_portfolio_update_event)
+    bus.register_handler(PORTFOLIO_UPDATE_EVENT, risk_engine.handle_portfolio_update_event)
+    bus.register_handler(ORDER_INTENT_EVENT, risk_engine.handle_order_intent_event)
+
+    if bool(config.require("STRICT_CONFIG")):
+        bus.ensure_handlers([MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT])
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
