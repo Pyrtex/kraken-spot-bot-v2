@@ -11,13 +11,14 @@ from ..telemetry.logger import compute_snapshot_hash, log_event
 from .kraken_adapter import KrakenBrokerAdapter
 from .models import BrokerFill, BrokerOrder, BrokerResult
 from ..risk_guard.state import RiskGuardState
+from ..global_state.state import GlobalTradingStateRef
 
 
 _REQUIRED_LIVE_TOKEN = "I_UNDERSTAND_LIVE_TRADING"
 
 
 class BrokerEngine:
-    def __init__(self, config: Any, *, allowed_pairs: list[str] | None = None, risk_guard_state: RiskGuardState | None = None) -> None:
+    def __init__(self, config: Any, *, allowed_pairs: list[str] | None = None, risk_guard_state: RiskGuardState | None = None, global_state_ref: GlobalTradingStateRef | None = None) -> None:
         self._config = config
         self._mode = str(config.get("BROKER_MODE", "DRY_RUN")).upper()
         self._order_type = str(config.get("BROKER_ORDER_TYPE", "market")).lower()
@@ -26,6 +27,7 @@ class BrokerEngine:
         self._allowlist_override = [str(x).upper() for x in list(config.get("BROKER_PAIR_ALLOWLIST", []))]
         self._require_allowlist = bool(config.get("BROKER_REQUIRE_ALLOWLIST", self._mode == "LIVE"))
         self._risk_guard_state = risk_guard_state if risk_guard_state is not None else RiskGuardState()
+        self._global_state_ref = global_state_ref if global_state_ref is not None else GlobalTradingStateRef()
 
         self._adapter = KrakenBrokerAdapter(
             KrakenClient(
@@ -195,6 +197,8 @@ class BrokerEngine:
             return None
         if blocked_reason:
             return str(blocked_reason)
+        if (not self._global_state_ref.trading_enabled) and direction != "FLAT":
+            return "global_trading_halt"
         if (not self._risk_guard_state.trading_allowed) and direction != "FLAT":
             return "risk_guard_halt"
         if not risk_allowed:

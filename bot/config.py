@@ -84,6 +84,8 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "RECONCILIATION_ENABLE": ("bool", True),
     "RECONCILIATION_STRICT": ("bool", False),
     "RECONCILIATION_TOLERANCE": ("float", 0.00000001),
+    "GLOBAL_KILL_SWITCH_ENABLE": ("bool", True),
+    "GLOBAL_MANUAL_HALT": ("bool", False),
     "UNIVERSE_TARGET_SIZE": ("int", 30),
     "CLUSTER_ENABLED": ("bool", True),
     "CLUSTER_MAX_PER_CLUSTER": ("int", 2),
