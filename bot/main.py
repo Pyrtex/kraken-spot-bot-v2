@@ -105,7 +105,7 @@ def main() -> int:
     risk_guard_engine = RiskGuardEngine(config, state=risk_guard_state)
     capital_engine = CapitalAllocationEngine(config)
     exposure_engine = ExposureControlEngine(config)
-    reconciliation_engine = ReconciliationEngine(config)
+    reconciliation_engine = ReconciliationEngine(config, exchange_adapter=broker_engine)
     global_state_engine = GlobalTradingStateEngine(config, state=global_state_ref)
     order_lifecycle_engine = OrderLifecycleEngine(config)
     def _build_runtime_snapshot(*, cycle_id: str, source_snapshot_hash: str) -> RuntimeStateSnapshot:
@@ -170,6 +170,47 @@ def main() -> int:
     bus.register_handler(GLOBAL_TRADING_STATE_EVENT, global_state_engine.handle_global_state_event)
     if bool(config.get("PERSISTENCE_ENABLE", True)):
         bus.register_handler(PERSISTENCE_STATE_EVENT, persistence_engine.handle_persistence_state_event)
+
+
+    if bool(config.get("STARTUP_BOOTSTRAP_ENABLE", False)) and (not bool(config.require("DRY_RUN"))):
+        bootstrap_payload = {"pairs": pairs, "mode": "LIVE"}
+        log_event("STARTUP_BOOTSTRAP_BEGIN", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash(bootstrap_payload), **bootstrap_payload)
+
+        exchange_cash = 0.0
+        exchange_key = "NONE"
+        balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+        if isinstance(balances, dict):
+            exchange_cash = round(float(balances.get("USD", balances.get("ZUSD", 0.0))), 8)
+            if "USD" in balances and round(float(balances.get("USD", 0.0)), 8) > 0:
+                exchange_key = "USD"
+            elif "ZUSD" in balances:
+                exchange_key = "ZUSD"
+
+        min_cash = round(float(config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0)), 8)
+        if exchange_cash >= min_cash:
+            bus.publish(
+                BaseEvent(
+                    event_id="",
+                    event_type=PORTFOLIO_CASH_BOOTSTRAP_REQUEST,
+                    timestamp=0,
+                    cycle_id=startup_cycle_id,
+                    snapshot_hash=compute_snapshot_hash({"cash_usd": exchange_cash, "source": "startup_bootstrap"}),
+                    payload={"cash_usd": exchange_cash, "source": "startup_bootstrap", "snapshot_hash": compute_snapshot_hash({"cash_usd": exchange_cash, "source": "startup_bootstrap"})},
+                )
+            )
+
+        if bool(config.get("PRICE_FEED_ENABLE", False)):
+            for pair in pairs:
+                ticker_price = broker_engine.get_ticker_price(pair=pair, cycle_id=startup_cycle_id)
+                if ticker_price <= 0:
+                    log_event("PRICE_FEED_STALE", level="WARNING", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"pair": pair, "reason": "missing_ticker"}), pair=pair, age_seconds=int(config.get("PRICE_FEED_STALE_MAX_SECONDS", 120)))
+                    continue
+                mtm_payload = {"pair": pair, "price": ticker_price, "timeframe": 0, "snapshot_hash": compute_snapshot_hash({"pair": pair, "price": ticker_price, "source": "startup_ticker"})}
+                bus.publish(BaseEvent(event_id="", event_type=MTM_PRICE_EVENT, timestamp=0, cycle_id=startup_cycle_id, snapshot_hash=mtm_payload["snapshot_hash"], payload=mtm_payload))
+                log_event("PRICE_FEED_UPDATED", module="main", cycle_id=startup_cycle_id, snapshot_hash=mtm_payload["snapshot_hash"], pair=pair, price=ticker_price, price_source="ticker")
+
+        bus.process_queue()
+        log_event("STARTUP_BOOTSTRAP_APPLIED", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"exchange_cash": exchange_cash, "exchange_key": exchange_key}), exchange_cash=exchange_cash, exchange_key=exchange_key)
 
     if bool(config.require("STRICT_CONFIG")):
         broker_engine.validate_startup()

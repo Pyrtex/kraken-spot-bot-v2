@@ -184,6 +184,40 @@ class BrokerEngine:
         log_event("BROKER_BATCH_COMPLETE", module="broker", cycle_id=event.cycle_id, snapshot_hash=result.snapshot_hash, order_id=order_id, pair=pair, side=side, status=broker_status)
         return [broker_order_event]
 
+
+    def get_balances(self, *, cycle_id: str) -> dict[str, float]:
+        if self._mode != "LIVE":
+            return {}
+        return self._adapter.get_balances(cycle_id=cycle_id)
+
+    def get_open_orders(self, *, cycle_id: str) -> list[dict[str, Any]]:
+        if self._mode != "LIVE":
+            return []
+        return self._adapter.get_open_orders(cycle_id=cycle_id)
+
+    def get_trades(self, *, cycle_id: str) -> list[dict[str, Any]]:
+        if self._mode != "LIVE":
+            return []
+        return self._adapter.get_trades(cycle_id=cycle_id)
+
+    def get_ticker_price(self, *, pair: str, cycle_id: str) -> float:
+        if self._mode != "LIVE":
+            return 0.0
+        if hasattr(self._adapter, "_client") and hasattr(self._adapter._client, "get_ticker"):
+            ticker = self._adapter._client.get_ticker(pair=pair, cycle_id=cycle_id)
+            if isinstance(ticker, Mapping):
+                for key in ("c", "p", "a", "b"):
+                    value = ticker.get(key)
+                    if isinstance(value, (list, tuple)) and value:
+                        try:
+                            px = round(float(value[0]), 8)
+                        except (TypeError, ValueError):
+                            continue
+                        if px > 0:
+                            return px
+            return 0.0
+        return 0.0
+
     def handle_execution_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != EXECUTION_EVENT:
             return []
@@ -287,6 +321,15 @@ class BrokerEngine:
                     break
                 self._adapter._sleep(sleep_ms / 1000.0)
 
+        valid_fills = [fill for fill in fills if (round(float(fill.size), 8) > 0 and round(float(fill.price), 8) > 0)]
+        if status == "FILLED" and not valid_fills:
+            log_event("BROKER_FILL_REJECTED", level="WARNING", module="broker", cycle_id=cycle_id, snapshot_hash=source_snapshot_hash, order_id=order_id, pair=order.pair, side=order.side, status=status, reason="missing_fill_size_or_price")
+            status = "OPEN"
+            fills = []
+        elif status == "FILLED":
+            fills = valid_fills
+            log_event("BROKER_FILL_NORMALIZED", module="broker", cycle_id=cycle_id, snapshot_hash=source_snapshot_hash, order_id=order_id, pair=order.pair, side=order.side, status=status, fills_count=len(fills), executed_size=round(sum(float(f.size) for f in fills), 8), avg_fill_price=round(sum(float(f.size) * float(f.price) for f in fills) / sum(float(f.size) for f in fills), 8) if fills else 0.0)
+
         snapshot_hash = compute_snapshot_hash({"order": asdict(order), "fills": [asdict(fill) for fill in fills], "cycle_id": cycle_id, "cluster": cluster, "status": status, "txids": txids})
-        result = BrokerResult(ok=status in {"SUBMITTED", "OPEN", "FILLED", "CANCELED", "DUPLICATE_SUPPRESSED"}, mode="LIVE", order=order, fills=fills, error_code=response.get("error_code"), error_message=response.get("error_detail"), snapshot_hash=snapshot_hash, cycle_id=cycle_id, cluster=cluster)
+        result = BrokerResult(ok=status in {"SUBMITTED", "OPEN", "CANCELED", "DUPLICATE_SUPPRESSED", "FILLED"}, mode="LIVE", order=order, fills=fills, error_code=response.get("error_code"), error_message=response.get("error_detail"), snapshot_hash=snapshot_hash, cycle_id=cycle_id, cluster=cluster)
         return {"result": result, "status": status, "txids": txids, "error_detail": response.get("error_detail")}

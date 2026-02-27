@@ -113,6 +113,11 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "RECONCILIATION_ORDER_TOLERANCE": ("float", 0.00000001),
     "RECONCILIATION_HALT_ON_CRITICAL": ("bool", True),
     "RECONCILIATION_TOLERANCE": ("float", 0.00000001),
+    "STARTUP_BOOTSTRAP_ENABLE": ("opt_bool", None),
+    "STARTUP_BOOTSTRAP_MIN_CASH_USD": ("float", 10.0),
+    "PRICE_FEED_ENABLE": ("opt_bool", None),
+    "PRICE_FEED_STALE_MAX_SECONDS": ("int", 120),
+    "CAPITAL_WARMUP_MAX_CYCLES": ("int", 0),
     "RECONCILIATION_BOOTSTRAP_CASH_ENABLE": ("opt_bool", None),
     "RECONCILIATION_BOOTSTRAP_CASH_MIN_USD": ("float", 1.0),
     "GLOBAL_KILL_SWITCH_ENABLE": ("bool", True),
@@ -175,8 +180,17 @@ class BotConfig:
         if values["BACKTEST_ENABLE"] and (bool(values.get("KRAKEN_LIVE_ENABLE", False)) or not bool(values.get("DRY_RUN", True))):
             raise ConfigValidationError("BACKTEST_ENABLE cannot be used with live runtime settings")
 
+        is_live_runtime = bool(values.get("KRAKEN_LIVE_ENABLE", False)) and (not bool(values.get("DRY_RUN", True))) and (not bool(values.get("BACKTEST_ENABLE", False)))
         if values.get("RECONCILIATION_BOOTSTRAP_CASH_ENABLE") is None:
-            values["RECONCILIATION_BOOTSTRAP_CASH_ENABLE"] = bool(values.get("KRAKEN_LIVE_ENABLE", False)) and (not bool(values.get("DRY_RUN", True))) and (not bool(values.get("BACKTEST_ENABLE", False)))
+            values["RECONCILIATION_BOOTSTRAP_CASH_ENABLE"] = is_live_runtime
+        if values.get("STARTUP_BOOTSTRAP_ENABLE") is None:
+            values["STARTUP_BOOTSTRAP_ENABLE"] = is_live_runtime
+        if values.get("PRICE_FEED_ENABLE") is None:
+            values["PRICE_FEED_ENABLE"] = is_live_runtime
+        if str(values.get("RECONCILIATION_MODE", "PASSIVE")).upper() == "PASSIVE":
+            values["RECONCILIATION_MODE"] = "EXCHANGE" if is_live_runtime else "INTERNAL"
+        if int(values.get("CAPITAL_WARMUP_MAX_CYCLES", 0)) <= 0 and is_live_runtime:
+            values["CAPITAL_WARMUP_MAX_CYCLES"] = 3
 
         return cls(
             _values=values,

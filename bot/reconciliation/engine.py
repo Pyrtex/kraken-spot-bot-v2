@@ -44,6 +44,7 @@ class ReconciliationEngine:
         self._performance_counter = 0
         self._exchange_adapter = exchange_adapter
         self._cash_bootstrapped = False
+        self._bootstrap_attempted = False
 
     def handle_portfolio_accounted_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PORTFOLIO_ACCOUNTED_EVENT:
@@ -177,7 +178,7 @@ class ReconciliationEngine:
             emitted.append(bootstrap_event)
 
         self._performance_counter += 1
-        if self._enable and (self._performance_counter % self._interval_cycles == 0):
+        if self._enable and (self._performance_counter % self._interval_cycles == 0) and str(self._mode).upper() in {"PASSIVE", "STRICT", "EXCHANGE"}:
             report_event = self._build_exchange_reconciliation_event(event=event, snapshot_hash=snapshot_hash)
             emitted.append(report_event)
 
@@ -210,7 +211,7 @@ class ReconciliationEngine:
         internal_cash = round(self._last_portfolio_cash, 8)
         exchange_cash, exchange_cash_key_used = self._get_exchange_cash_usd(exchange_balances)
         balance_drift = round(abs(internal_cash - exchange_cash), 8)
-        log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING", internal_cash=internal_cash, exchange_cash=exchange_cash, exchange_cash_key_used=exchange_cash_key_used)
+        log_event("RECONCILIATION_BALANCES_CHECKED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=0.0, order_drift=0, classification="PENDING", internal_cash=internal_cash, exchange_cash=exchange_cash, exchange_cash_key_used=exchange_cash_key_used, mode=self._mode)
 
         all_pairs = sorted(set(self._last_positions_snapshot) | set(exchange_positions))
         position_drift = round(sum(abs(round(float(self._last_positions_snapshot.get(pair, 0.0)), 8) - round(float(exchange_positions.get(pair, 0.0)), 8)) for pair in all_pairs), 8)
@@ -341,29 +342,32 @@ class ReconciliationEngine:
         return 0.0, "NONE"
 
     def _maybe_bootstrap_cash(self, *, event: BaseEvent, snapshot_hash: str) -> BaseEvent | None:
+        if not self._bootstrap_attempted:
+            self._bootstrap_attempted = True
+            log_event("STARTUP_BOOTSTRAP_BEGIN", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash)
         if self._exchange_adapter is None:
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="no_exchange_adapter")
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="no_exchange_adapter")
             return None
         if not self._bootstrap_cash_enable:
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="bootstrap_disabled")
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="bootstrap_disabled")
             return None
         if self._cash_bootstrapped:
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="already_bootstrapped")
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="already_bootstrapped")
             return None
         if abs(self._last_portfolio_cash) > 0.00000001:
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="internal_cash_nonzero", internal_cash=self._last_portfolio_cash)
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="internal_cash_nonzero", internal_cash=self._last_portfolio_cash)
             return None
         if bool(self._last_positions_snapshot):
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_positions")
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_positions")
             return None
         if bool(self._open_orders):
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_open_orders")
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="has_open_orders")
             return None
 
         exchange_balances, _, _, _ = self._exchange_truth(event.cycle_id)
         exchange_cash, key_used = self._get_exchange_cash_usd(exchange_balances)
         if exchange_cash < self._bootstrap_cash_min_usd:
-            log_event("CASH_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="exchange_cash_below_min", exchange_cash=exchange_cash, min_usd=self._bootstrap_cash_min_usd, key_used=key_used)
+            log_event("STARTUP_BOOTSTRAP_SKIPPED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, reason="exchange_cash_below_min", exchange_cash=exchange_cash, min_usd=self._bootstrap_cash_min_usd, key_used=key_used)
             return None
 
         payload = {
@@ -376,7 +380,7 @@ class ReconciliationEngine:
             "cluster": "cash",
         }
         self._cash_bootstrapped = True
-        log_event("CASH_BOOTSTRAP_APPLIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, internal_cash_before=self._last_portfolio_cash, exchange_cash=exchange_cash, key_used=key_used)
+        log_event("STARTUP_BOOTSTRAP_APPLIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, internal_cash_before=self._last_portfolio_cash, exchange_cash=exchange_cash, key_used=key_used)
         return BaseEvent(
             event_id="",
             event_type=PORTFOLIO_CASH_BOOTSTRAP_REQUEST,

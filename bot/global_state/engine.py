@@ -20,6 +20,10 @@ class GlobalTradingStateEngine:
         self._reconciliation_halt = False
         self._reconciliation_reason = ""
         self._capital_halt = False
+        self._warmup_max_cycles = max(0, int(config.get("CAPITAL_WARMUP_MAX_CYCLES", 0)))
+        self._warmup_cycles = 0
+        self._warmup_done = self._warmup_max_cycles == 0
+        self._warmup_alerted_cycle = ""
         self.state = state if state is not None else GlobalTradingStateRef()
 
     def handle_risk_state_event(self, event: BaseEvent) -> list[BaseEvent]:
@@ -60,6 +64,13 @@ class GlobalTradingStateEngine:
     def handle_performance_event(self, event: BaseEvent) -> list[BaseEvent]:
         if event.event_type != PERFORMANCE_METRICS_EVENT:
             return []
+        payload = dict(event.payload) if isinstance(event.payload, Mapping) else {}
+        total_equity = round(float(payload.get("total_equity", 0.0)), 8)
+        if not self._warmup_done:
+            self._warmup_cycles += 1
+            if total_equity > 0.0 or self._warmup_cycles >= self._warmup_max_cycles:
+                self._warmup_done = True
+                log_event("CAPITAL_WARMUP_DONE", module="global_state", cycle_id=event.cycle_id, snapshot_hash=str(payload.get("snapshot_hash", event.snapshot_hash or "")), warmup_cycles=self._warmup_cycles, total_equity=total_equity)
         return self._emit_from(event)
 
     def handle_manual_override_event(self, event: BaseEvent) -> list[BaseEvent]:
@@ -75,6 +86,8 @@ class GlobalTradingStateEngine:
             "reconciliation_reason": self._reconciliation_reason,
             "capital_halt": self._capital_halt,
             "manual_halt": self._manual_halt,
+            "warmup_cycles": self._warmup_cycles,
+            "warmup_done": self._warmup_done,
             "state": {
                 "trading_enabled": self.state.trading_enabled,
                 "halt_reason": self.state.halt_reason,
@@ -88,6 +101,8 @@ class GlobalTradingStateEngine:
         self._reconciliation_reason = str(state.get("reconciliation_reason", ""))
         self._capital_halt = bool(state.get("capital_halt", False))
         self._manual_halt = bool(state.get("manual_halt", False))
+        self._warmup_cycles = int(state.get("warmup_cycles", 0))
+        self._warmup_done = bool(state.get("warmup_done", self._warmup_max_cycles == 0))
         payload = dict(state.get("state", {}))
         self.state.apply(
             trading_enabled=bool(payload.get("trading_enabled", True)),
@@ -115,7 +130,12 @@ class GlobalTradingStateEngine:
 
         halt_reason = "NONE"
         if self._enable:
-            if self._manual_halt:
+            if (not self._warmup_done):
+                halt_reason = "WARMUP"
+                if self._warmup_alerted_cycle != event.cycle_id:
+                    self._warmup_alerted_cycle = event.cycle_id
+                    log_event("CAPITAL_WARMUP_ACTIVE", module="global_state", cycle_id=event.cycle_id, snapshot_hash=source_snapshot, warmup_cycles=self._warmup_cycles, warmup_max_cycles=self._warmup_max_cycles)
+            elif self._manual_halt:
                 halt_reason = "MANUAL"
             elif self._reconciliation_halt:
                 halt_reason = self._reconciliation_reason or "RECONCILIATION"

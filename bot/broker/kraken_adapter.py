@@ -93,6 +93,51 @@ class KrakenBrokerAdapter:
                         )
         return sorted(fills, key=lambda f: (str(f.raw.get("time", "")), f.price, f.size, f.fee_usd, f.txid))
 
+
+    def get_balances(self, *, cycle_id: str) -> dict[str, float]:
+        response = self._safe_private_call("Balance", {})
+        result = response.get("result", {}) if isinstance(response, dict) else {}
+        if not isinstance(result, dict):
+            return {}
+        return {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))}
+
+    def get_open_orders(self, *, cycle_id: str) -> list[dict[str, Any]]:
+        response = self._safe_private_call("OpenOrders", {})
+        result = response.get("result", {}) if isinstance(response, dict) else {}
+        if not isinstance(result, dict):
+            return []
+        open_raw = result.get("open", {})
+        if not isinstance(open_raw, dict):
+            return []
+        out: list[dict[str, Any]] = []
+        for txid, payload in sorted(open_raw.items(), key=lambda item: str(item[0])):
+            if not isinstance(payload, dict):
+                continue
+            descr = payload.get("descr", {})
+            descr_map = descr if isinstance(descr, dict) else {}
+            out.append({
+                "txid": str(txid),
+                "pair": str(descr_map.get("pair", "")).upper(),
+                "side": str(descr_map.get("type", "buy")).lower(),
+                "size": _norm8(payload.get("vol", 0.0)),
+            })
+        return out
+
+    def get_trades(self, *, cycle_id: str) -> list[dict[str, Any]]:
+        response = self._safe_private_call("TradesHistory", {})
+        result = response.get("result", {}) if isinstance(response, dict) else {}
+        if not isinstance(result, dict):
+            return []
+        trades_raw = result.get("trades", {})
+        if not isinstance(trades_raw, dict):
+            return []
+        out: list[dict[str, Any]] = []
+        for txid, payload in sorted(trades_raw.items(), key=lambda item: str(item[0])):
+            if not isinstance(payload, dict):
+                continue
+            out.append({str(k): payload[k] for k in sorted(payload)} | {"txid": str(txid)})
+        return out
+
     def normalize_pair(self, pair: str) -> str:
         return str(pair).upper()
 
