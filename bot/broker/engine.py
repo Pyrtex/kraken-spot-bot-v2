@@ -10,13 +10,14 @@ from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .kraken_adapter import KrakenBrokerAdapter
 from .models import BrokerFill, BrokerOrder, BrokerResult
+from ..risk_guard.state import RiskGuardState
 
 
 _REQUIRED_LIVE_TOKEN = "I_UNDERSTAND_LIVE_TRADING"
 
 
 class BrokerEngine:
-    def __init__(self, config: Any, *, allowed_pairs: list[str] | None = None) -> None:
+    def __init__(self, config: Any, *, allowed_pairs: list[str] | None = None, risk_guard_state: RiskGuardState | None = None) -> None:
         self._config = config
         self._mode = str(config.get("BROKER_MODE", "DRY_RUN")).upper()
         self._order_type = str(config.get("BROKER_ORDER_TYPE", "market")).lower()
@@ -24,6 +25,7 @@ class BrokerEngine:
         self._allowed_pairs = sorted(allowed_pairs or [])
         self._allowlist_override = [str(x).upper() for x in list(config.get("BROKER_PAIR_ALLOWLIST", []))]
         self._require_allowlist = bool(config.get("BROKER_REQUIRE_ALLOWLIST", self._mode == "LIVE"))
+        self._risk_guard_state = risk_guard_state if risk_guard_state is not None else RiskGuardState()
 
         self._adapter = KrakenBrokerAdapter(
             KrakenClient(
@@ -75,7 +77,7 @@ class BrokerEngine:
             mode=self._mode,
         )
 
-        blocked_code = self._gate_block_reason(pair=pair, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed)
+        blocked_code = self._gate_block_reason(pair=pair, direction=direction, size=order.size, notional_usd=notional_usd, risk_allowed=risk_allowed)
         if blocked_code is not None:
             result = BrokerResult(
                 ok=False,
@@ -175,7 +177,11 @@ class BrokerEngine:
         )
         return []
 
-    def _gate_block_reason(self, *, pair: str, size: float, notional_usd: float, risk_allowed: bool) -> str | None:
+    def _gate_block_reason(self, *, pair: str, direction: str, size: float, notional_usd: float, risk_allowed: bool) -> str | None:
+        if direction == "FLAT":
+            return None
+        if (not self._risk_guard_state.trading_allowed) and direction != "FLAT":
+            return "risk_guard_halt"
         if not risk_allowed:
             return "risk_disallowed"
         if size < 0:
