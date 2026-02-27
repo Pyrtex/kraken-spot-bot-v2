@@ -110,3 +110,19 @@ def test_preset_validation_in_config_loader(clean_files):
 
     with pytest.raises(ConfigValidationError):
         BotConfig.load()
+
+
+def test_backtest_requires_data_path(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('BACKTEST_ENABLE=true\nBACKTEST_DATA_PATH=\n')
+
+    with pytest.raises(ConfigValidationError):
+        BotConfig.load()
+
+
+def test_backtest_rejects_live_combo(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('BACKTEST_ENABLE=true\nBACKTEST_DATA_PATH=data/file.csv\nDRY_RUN=false\n')
+
+    with pytest.raises(ConfigValidationError):
+        BotConfig.load()

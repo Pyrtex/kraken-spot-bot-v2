@@ -5,26 +5,12 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EXCHANGE_RECONCILIATION_EVENT, EventBus, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
+from .events import BaseEvent, BROKER_ORDER_EVENT, EQUITY_METRICS_EVENT, EXCHANGE_RECONCILIATION_EVENT, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, GLOBAL_TRADING_STATE_EVENT, MARKET_EVENT, MTM_PRICE_EVENT, ORDER_INTENT_EVENT, ORDER_LIFECYCLE_EVENT, PERFORMANCE_METRICS_EVENT, PERSISTENCE_STATE_EVENT, PORTFOLIO_ACCOUNTED_EVENT, PORTFOLIO_UPDATE_EVENT, RECONCILIATION_STATE_EVENT, RISK_STATE_EVENT, SIGNAL_EVENT, SIZED_ORDER_INTENT_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
-from .portfolio import PortfolioEngine
-from .risk import RiskEngine
-from .broker import BrokerEngine
-from .oms import OMSEngine
-from .equity import EquityEngine
-from .mtm import MTMEngine
-from .strategy import StrategyEngine
-from .performance import PerformanceEngine
-from .risk_guard import RiskGuardEngine, RiskGuardState
-from .capital import CapitalAllocationEngine
-from .exposure import ExposureControlEngine
-from .reconciliation import ReconciliationEngine
-from .global_state import GlobalTradingStateEngine, GlobalTradingStateRef
-from .order_lifecycle import OrderLifecycleEngine
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
-from .persistence import PersistenceEngine, RuntimeStateSnapshot
 from .universe import build_rotation, build_universe
 from .exchange.kraken_client import KrakenClient
+from .runtime_graph import build_runtime_graph
 
 
 def main() -> int:
@@ -57,16 +43,6 @@ def main() -> int:
         due_margin_seconds=int(config.require("MTF_DUE_MARGIN_SECONDS")),
         scheduler_margin_seconds=int(config.require("CANDLE_SCHEDULER_MARGIN_SECONDS")),
     )
-    strict_events = bool(config.require("STRICT_CONFIG")) or bool(config.get("STRICT_EVENTS", False))
-    bus = EventBus(
-        strict_events=strict_events,
-        max_events_per_cycle=int(config.get("MAX_EVENTS_PER_CYCLE", 10_000)),
-        halt_on_queue_guard=bool(config.get("HALT_ON_QUEUE_GUARD", True)),
-    )
-    strategy_engine = StrategyEngine(config)
-    portfolio_engine = PortfolioEngine(config)
-    risk_engine = RiskEngine(config)
-
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
             symbol: {"altname": symbol, "wsname": f"{symbol[:-3]}/USD", "status": "online"}
@@ -94,84 +70,12 @@ def main() -> int:
     )
     pairs = rotation["active_pairs"]
     cluster_by_pair = {item["symbol"]: item["cluster"] for item in universe_payload["pairs"]}
-
-    risk_guard_state = RiskGuardState()
-    global_state_ref = GlobalTradingStateRef()
-    broker_engine = BrokerEngine(config, allowed_pairs=pairs, risk_guard_state=risk_guard_state, global_state_ref=global_state_ref)
-    oms_engine = OMSEngine(config)
-    equity_engine = EquityEngine(config)
-    mtm_engine = MTMEngine()
-    performance_engine = PerformanceEngine(config)
-    risk_guard_engine = RiskGuardEngine(config, state=risk_guard_state)
-    capital_engine = CapitalAllocationEngine(config)
-    exposure_engine = ExposureControlEngine(config)
-    reconciliation_engine = ReconciliationEngine(config)
-    global_state_engine = GlobalTradingStateEngine(config, state=global_state_ref)
-    order_lifecycle_engine = OrderLifecycleEngine(config)
-    def _build_runtime_snapshot(*, cycle_id: str, source_snapshot_hash: str) -> RuntimeStateSnapshot:
-        payload = {
-            "portfolio_state": oms_engine.export_state(),
-            "equity_state": equity_engine.export_state(),
-            "performance_state": performance_engine.export_state(),
-            "risk_state": risk_guard_engine.export_state(),
-            "global_state": global_state_engine.export_state(),
-            "capital_state": capital_engine.export_state(),
-            "exposure_state": exposure_engine.export_state(),
-            "lifecycle_state": order_lifecycle_engine.export_state(),
-            "metadata": {"cycle_id": cycle_id, "source_snapshot_hash": source_snapshot_hash},
-        }
-        return RuntimeStateSnapshot(snapshot_hash=compute_snapshot_hash(payload), **payload)
-
-    persistence_engine = PersistenceEngine(config, state_provider=_build_runtime_snapshot)
-    if bool(config.get("PERSISTENCE_ENABLE", True)):
-        loaded_state = persistence_engine.load_state(cycle_id=startup_cycle_id)
-        if loaded_state is not None:
-            oms_engine.restore_state(loaded_state.portfolio_state)
-            equity_engine.restore_state(loaded_state.equity_state)
-            performance_engine.restore_state(loaded_state.performance_state)
-            risk_guard_engine.restore_state(loaded_state.risk_state)
-            global_state_engine.restore_state(loaded_state.global_state)
-            capital_engine.restore_state(loaded_state.capital_state)
-            exposure_engine.restore_state(loaded_state.exposure_state)
-            order_lifecycle_engine.restore_state(loaded_state.lifecycle_state)
-    bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
-    bus.register_handler(MARKET_EVENT, mtm_engine.handle_market_event)
-    bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
-    bus.register_handler(PORTFOLIO_UPDATE_EVENT, risk_engine.handle_portfolio_update_event)
-    bus.register_handler(ORDER_INTENT_EVENT, capital_engine.handle_order_intent_event)
-    bus.register_handler(SIZED_ORDER_INTENT_EVENT, exposure_engine.handle_sized_order_intent_event)
-    bus.register_handler(SIZED_ORDER_INTENT_EVENT, global_state_engine.handle_sized_order_intent_event)
-    bus.register_handler(EXPOSURE_VALIDATED_EVENT, broker_engine.handle_exposure_validated_event)
-    bus.register_handler(BROKER_ORDER_EVENT, order_lifecycle_engine.handle_broker_event)
-    bus.register_handler(BROKER_ORDER_EVENT, reconciliation_engine.handle_broker_order_event)
-    bus.register_handler(ORDER_LIFECYCLE_EVENT, order_lifecycle_engine.handle_lifecycle_event)
-    bus.register_handler(EXECUTION_EVENT, oms_engine.handle_execution_event)
-    bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, equity_engine.handle_portfolio_accounted_event)
-    bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, exposure_engine.handle_portfolio_accounted_event)
-    bus.register_handler(PORTFOLIO_ACCOUNTED_EVENT, reconciliation_engine.handle_portfolio_accounted_event)
-    bus.register_handler(MTM_PRICE_EVENT, equity_engine.handle_mtm_price_event)
-    bus.register_handler(EQUITY_METRICS_EVENT, performance_engine.handle_equity_metrics_event)
-    bus.register_handler(EQUITY_METRICS_EVENT, exposure_engine.handle_equity_metrics_event)
-    bus.register_handler(EQUITY_METRICS_EVENT, reconciliation_engine.handle_equity_metrics_event)
-    bus.register_handler(PERFORMANCE_METRICS_EVENT, capital_engine.handle_performance_metrics_event)
-    bus.register_handler(PERFORMANCE_METRICS_EVENT, risk_guard_engine.handle_performance_metrics_event)
-    bus.register_handler(PERFORMANCE_METRICS_EVENT, reconciliation_engine.handle_performance_metrics_event)
-    bus.register_handler(PERFORMANCE_METRICS_EVENT, global_state_engine.handle_performance_event)
-    bus.register_handler(RISK_STATE_EVENT, capital_engine.handle_risk_state_event)
-    bus.register_handler(RISK_STATE_EVENT, risk_guard_engine.handle_risk_state_event)
-    bus.register_handler(RISK_STATE_EVENT, global_state_engine.handle_risk_state_event)
-    bus.register_handler(RECONCILIATION_STATE_EVENT, reconciliation_engine.handle_reconciliation_event)
-    if bool(config.get("PERSISTENCE_ENABLE", True)):
-        bus.register_handler(RECONCILIATION_STATE_EVENT, persistence_engine.handle_reconciliation_event)
-    bus.register_handler(RECONCILIATION_STATE_EVENT, global_state_engine.handle_reconciliation_event)
-    bus.register_handler(EXCHANGE_RECONCILIATION_EVENT, reconciliation_engine.handle_exchange_reconciliation_event)
-    bus.register_handler(EXCHANGE_RECONCILIATION_EVENT, global_state_engine.handle_exchange_reconciliation_event)
-    bus.register_handler(GLOBAL_TRADING_STATE_EVENT, global_state_engine.handle_global_state_event)
-    if bool(config.get("PERSISTENCE_ENABLE", True)):
-        bus.register_handler(PERSISTENCE_STATE_EVENT, persistence_engine.handle_persistence_state_event)
+    strict_events = bool(config.require("STRICT_CONFIG")) or bool(config.get("STRICT_EVENTS", False))
+    runtime = build_runtime_graph(config=config, pairs=pairs, strict_events=strict_events, bootstrap_cycle_id=startup_cycle_id)
+    bus = runtime.bus
 
     if bool(config.require("STRICT_CONFIG")):
-        broker_engine.validate_startup()
+        runtime.broker_engine.validate_startup()
         required = [MARKET_EVENT, SIGNAL_EVENT, PORTFOLIO_UPDATE_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT, EXPOSURE_VALIDATED_EVENT, BROKER_ORDER_EVENT, ORDER_LIFECYCLE_EVENT, EXECUTION_EVENT, RECONCILIATION_STATE_EVENT, EXCHANGE_RECONCILIATION_EVENT, GLOBAL_TRADING_STATE_EVENT]
         if bool(config.get("PERSISTENCE_ENABLE", True)):
             required.extend([PERSISTENCE_STATE_EVENT])

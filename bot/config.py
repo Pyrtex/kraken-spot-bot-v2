@@ -123,6 +123,13 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "CLUSTER_ENABLED": ("bool", True),
     "CLUSTER_MAX_PER_CLUSTER": ("int", 2),
     "CLUSTER_STRICT_MODE": ("bool", False),
+    "BACKTEST_ENABLE": ("bool", False),
+    "BACKTEST_DATA_PATH": ("str", ""),
+    "BACKTEST_START_INDEX": ("int", 0),
+    "BACKTEST_END_INDEX": ("opt_int", None),
+    "BACKTEST_INITIAL_EQUITY": ("float", 1000.0),
+    "BACKTEST_FEE_OVERRIDE": ("opt_float", None),
+    "BACKTEST_SLIPPAGE_OVERRIDE": ("opt_float", None),
 }
 
 SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")
@@ -161,6 +168,15 @@ class BotConfig:
         core_pairs = values["CORE_PAIRS"]
         if len(core_pairs) != len(set(core_pairs)):
             raise ConfigValidationError("CORE_PAIRS must be unique")
+        if values["BACKTEST_START_INDEX"] < 0:
+            raise ConfigValidationError("BACKTEST_START_INDEX must be >= 0")
+        if values["BACKTEST_END_INDEX"] is not None and values["BACKTEST_END_INDEX"] < values["BACKTEST_START_INDEX"]:
+            raise ConfigValidationError("BACKTEST_END_INDEX must be >= BACKTEST_START_INDEX")
+        if bool(values["BACKTEST_ENABLE"]):
+            if not str(values["BACKTEST_DATA_PATH"]).strip():
+                raise ConfigValidationError("BACKTEST_DATA_PATH is required when BACKTEST_ENABLE=true")
+            if (not bool(values["DRY_RUN"])) or str(values["BROKER_MODE"]).upper() == "LIVE" or bool(values["KRAKEN_LIVE_ENABLE"]):
+                raise ConfigValidationError("BACKTEST_ENABLE cannot be combined with LIVE trading configuration")
 
         return cls(
             _values=values,
@@ -238,6 +254,10 @@ def _coerce(kind: str, raw: Any, key: str) -> Any:
         return _coerce_list_str(raw, key)
     if kind == "list[int]":
         return _coerce_list_int(raw, key)
+    if kind == "opt_int":
+        return _coerce_opt_int(raw, key)
+    if kind == "opt_float":
+        return _coerce_opt_float(raw, key)
     if kind == "preset":
         try:
             preset = parse_preset(str(raw))
@@ -320,6 +340,22 @@ def _coerce_list_int(value: Any, key: str) -> list[int]:
         return [_coerce_int(item.strip(), key) for item in text.split(",") if item.strip()]
 
     raise ConfigValidationError(f"{key} must be list[int]")
+
+
+def _coerce_opt_int(value: Any, key: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+        return None
+    return _coerce_int(value, key)
+
+
+def _coerce_opt_float(value: Any, key: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+        return None
+    return _coerce_float(value, key)
 
 
 def _is_sensitive_key(key: str) -> bool:
