@@ -5,7 +5,7 @@ import time
 
 from .config import BotConfig, ConfigValidationError
 from .control.fsm import resolve_control_state
-from .events import BaseEvent, EventBus, MARKET_EVENT, SIGNAL_EVENT
+from .events import BaseEvent, EventBus, MARKET_EVENT, PORTFOLIO_UPDATE_EVENT, SIGNAL_EVENT
 from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .strategy import StrategyEngine
@@ -44,11 +44,17 @@ def main() -> int:
         due_margin_seconds=int(config.require("MTF_DUE_MARGIN_SECONDS")),
         scheduler_margin_seconds=int(config.require("CANDLE_SCHEDULER_MARGIN_SECONDS")),
     )
-    bus = EventBus()
+    strict_events = bool(config.require("STRICT_CONFIG")) or bool(config.get("STRICT_EVENTS", False))
+    bus = EventBus(
+        strict_events=strict_events,
+        max_events_per_cycle=int(config.get("MAX_EVENTS_PER_CYCLE", 10_000)),
+        halt_on_queue_guard=bool(config.get("HALT_ON_QUEUE_GUARD", True)),
+    )
     strategy_engine = StrategyEngine(config)
     portfolio_engine = PortfolioEngine(config)
     bus.register_handler(MARKET_EVENT, strategy_engine.handle_market_event)
     bus.register_handler(SIGNAL_EVENT, portfolio_engine.handle_signal_event)
+    bus.register_handler(PORTFOLIO_UPDATE_EVENT, portfolio_engine.handle_portfolio_update_event)
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
