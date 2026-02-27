@@ -48,6 +48,7 @@ def _intent_event(*, pair: str = "BTCUSD", direction: str = "LONG", risk_allowed
             "risk_allowed": risk_allowed,
             "cluster": "store_of_value",
             "snapshot_hash": snapshot_hash,
+            "reference_price": 100.0,
         },
     )
 

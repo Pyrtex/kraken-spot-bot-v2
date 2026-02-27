@@ -8,6 +8,7 @@ from ..events.base import BaseEvent
 from ..events.types import BROKER_ORDER_EVENT, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
+from .exec_sim import ExecSimConfig, simulate_dry_run
 from .kraken_adapter import KrakenBrokerAdapter
 from .models import BrokerFill, BrokerOrder, BrokerResult
 from ..risk_guard.state import RiskGuardState
@@ -28,6 +29,20 @@ class BrokerEngine:
         self._require_allowlist = bool(config.get("BROKER_REQUIRE_ALLOWLIST", self._mode == "LIVE"))
         self._risk_guard_state = risk_guard_state if risk_guard_state is not None else RiskGuardState()
         self._global_state_ref = global_state_ref if global_state_ref is not None else GlobalTradingStateRef()
+        self._last_reference_prices: dict[str, float] = {}
+        self._exec_sim_cfg = ExecSimConfig(
+            enable=bool(config.get("EXEC_SIM_ENABLE", True)),
+            spread_bps=float(config.get("EXEC_SIM_SPREAD_BPS", 8.0)),
+            slippage_bps=float(config.get("EXEC_SIM_SLIPPAGE_BPS", 5.0)),
+            partial_fills=bool(config.get("EXEC_SIM_PARTIAL_FILLS", True)),
+            partial_fill_count=int(config.get("EXEC_SIM_PARTIAL_FILL_COUNT", 2)),
+            partial_fill_splits=str(config.get("EXEC_SIM_PARTIAL_FILL_SPLITS", "60/40")),
+            fee_mode=str(config.get("EXEC_SIM_FEE_MODE", "TAKER")).upper(),
+            taker_fee_rate=float(config.get("EXEC_SIM_TAKER_FEE_RATE", config.get("TAKER_FEE_RATE", 0.004))),
+            maker_fee_rate=float(config.get("EXEC_SIM_MAKER_FEE_RATE", config.get("MAKER_FEE_RATE", 0.0025))),
+            min_tick=float(config.get("EXEC_SIM_MIN_TICK", 0.00000001)),
+            min_size=float(config.get("EXEC_SIM_MIN_SIZE", 0.00000001)),
+        )
 
         self._adapter = KrakenBrokerAdapter(
             KrakenClient(
@@ -124,9 +139,10 @@ class BrokerEngine:
                     order=order,
                     cycle_id=event.cycle_id,
                     cluster=cluster,
+                    direction=direction,
                     source_snapshot_hash=source_snapshot_hash,
-                    reference_price=float(payload.get("reference_price", 1.0)),
                     notional_usd=notional_usd,
+                    payload=payload,
                 )
 
         broker_order_payload = {
@@ -218,44 +234,155 @@ class BrokerEngine:
             return sorted(set(self._allowlist_override))
         return sorted(set(self._allowed_pairs))
 
-    def _dry_run_execute(self, *, order: BrokerOrder, cycle_id: str, cluster: str, source_snapshot_hash: str, reference_price: float, notional_usd: float) -> BrokerResult:
-        price = round(reference_price if reference_price > 0 else 1.0, 8)
-        fee_rate = float(self._config.get("TAKER_FEE_RATE", 0.0) if self._use_taker_fee else self._config.get("MAKER_FEE_RATE", 0.0))
-        cost_usd = round(order.size * price if notional_usd <= 0 else notional_usd, 8)
-        fee_usd = round(cost_usd * fee_rate, 8)
-        fill = BrokerFill(
-            pair=order.pair,
-            side=order.side,
-            size=order.size,
-            price=price,
-            fee_usd=fee_usd,
-            cost_usd=cost_usd,
-            txid=f"DRY-{source_snapshot_hash[:12]}-{order.pair}",
-            raw={"mode": "DRY_RUN"},
-        )
-        snapshot_hash = compute_snapshot_hash({"order": asdict(order), "fills": [asdict(fill)], "cycle_id": cycle_id, "cluster": cluster})
+    def _dry_run_execute(self, *, order: BrokerOrder, cycle_id: str, cluster: str, direction: str, source_snapshot_hash: str, notional_usd: float, payload: dict[str, Any]) -> BrokerResult:
+        reference_price = self._resolve_reference_price(pair=order.pair, payload=payload)
+        equity_reference = round(float(payload.get("equity_reference", payload.get("total_equity", 0.0))), 8)
         log_event(
-            "BROKER_SIMULATED_FILL",
+            "EXEC_SIM_RECEIVED",
+            module="broker",
+            cycle_id=cycle_id,
+            snapshot_hash=source_snapshot_hash,
+            pair=order.pair,
+            direction=direction,
+            executed_size=order.size,
+            executed_notional=notional_usd,
+            mid=reference_price,
+            fill_count=0,
+        )
+
+        sim = simulate_dry_run(
+            cfg=self._exec_sim_cfg,
+            order=order,
+            cycle_id=cycle_id,
+            source_snapshot_hash=source_snapshot_hash,
+            direction=direction,
+            mid_price=reference_price,
+            notional_usd=notional_usd,
+            equity_reference=equity_reference,
+        )
+
+        if not sim.ok:
+            return BrokerResult(
+                ok=False,
+                mode="DRY_RUN",
+                order=order,
+                fills=[],
+                error_code=sim.error_code,
+                error_message=sim.error_message,
+                snapshot_hash=compute_snapshot_hash({"sim_error": sim.error_code, "order": asdict(order), "cycle_id": cycle_id}),
+                cycle_id=cycle_id,
+                cluster=cluster,
+            )
+
+        log_event(
+            "EXEC_SIM_PRICED",
+            module="broker",
+            cycle_id=cycle_id,
+            snapshot_hash=source_snapshot_hash,
+            pair=order.pair,
+            direction=direction,
+            mid=sim.mid,
+            bid=sim.bid,
+            ask=sim.ask,
+            final_price=sim.final_price,
+            executed_size=sim.executed_size,
+            executed_notional=sim.executed_notional,
+            fee_usd=sim.fee_usd,
+            txid=sim.txid,
+            fill_count=len(sim.fills),
+        )
+        log_event(
+            "EXEC_SIM_SLIPPAGE_APPLIED",
+            module="broker",
+            cycle_id=cycle_id,
+            snapshot_hash=source_snapshot_hash,
+            pair=order.pair,
+            direction=direction,
+            mid=sim.mid,
+            bid=sim.bid,
+            ask=sim.ask,
+            final_price=sim.final_price,
+            executed_size=sim.executed_size,
+            executed_notional=sim.executed_notional,
+            fee_usd=sim.fee_usd,
+            txid=sim.txid,
+            fill_count=len(sim.fills),
+        )
+        if self._exec_sim_cfg.partial_fills:
+            log_event(
+                "EXEC_SIM_PARTIAL_FILLS_APPLIED",
+                module="broker",
+                cycle_id=cycle_id,
+                snapshot_hash=source_snapshot_hash,
+                pair=order.pair,
+                direction=direction,
+                mid=sim.mid,
+                bid=sim.bid,
+                ask=sim.ask,
+                final_price=sim.final_price,
+                executed_size=sim.executed_size,
+                executed_notional=sim.executed_notional,
+                fee_usd=sim.fee_usd,
+                txid=sim.txid,
+                fill_count=len(sim.fills),
+            )
+        log_event(
+            "EXEC_SIM_FEES_COMPUTED",
+            module="broker",
+            cycle_id=cycle_id,
+            snapshot_hash=source_snapshot_hash,
+            pair=order.pair,
+            direction=direction,
+            mid=sim.mid,
+            bid=sim.bid,
+            ask=sim.ask,
+            final_price=sim.final_price,
+            executed_size=sim.executed_size,
+            executed_notional=sim.executed_notional,
+            fee_usd=sim.fee_usd,
+            txid=sim.txid,
+            fill_count=len(sim.fills),
+        )
+
+        snapshot_hash = compute_snapshot_hash({"order": asdict(order), "fills": [asdict(fill) for fill in sim.fills], "cycle_id": cycle_id, "cluster": cluster})
+        log_event(
+            "EXEC_SIM_EMITTED",
             module="broker",
             cycle_id=cycle_id,
             snapshot_hash=snapshot_hash,
             pair=order.pair,
-            direction="LONG" if order.side == "buy" else "SHORT",
-            cluster=cluster,
-            price=fill.price,
-            fee_usd=fill.fee_usd,
+            direction=direction,
+            mid=sim.mid,
+            bid=sim.bid,
+            ask=sim.ask,
+            final_price=sim.final_price,
+            executed_size=sim.executed_size,
+            executed_notional=sim.executed_notional,
+            fee_usd=sim.fee_usd,
+            txid=sim.txid,
+            fill_count=len(sim.fills),
         )
         return BrokerResult(
             ok=True,
             mode="DRY_RUN",
             order=order,
-            fills=[fill],
+            fills=sim.fills,
             error_code=None,
             error_message=None,
             snapshot_hash=snapshot_hash,
             cycle_id=cycle_id,
             cluster=cluster,
         )
+
+    def _resolve_reference_price(self, *, pair: str, payload: dict[str, Any]) -> float:
+        candidate_keys = ("mark_price", "reference_price", "mid_price", "price")
+        for key in candidate_keys:
+            if key in payload:
+                value = round(float(payload.get(key, 0.0)), 8)
+                if value > 0:
+                    self._last_reference_prices[pair] = value
+                    return value
+        return round(float(self._last_reference_prices.get(pair, 0.0)), 8)
 
     def _live_execute(self, *, order: BrokerOrder, cycle_id: str, cluster: str, source_snapshot_hash: str) -> BrokerResult:
         response = self._adapter.place_market_order(order=order, cycle_id=cycle_id, snapshot_hash=source_snapshot_hash)
