@@ -8,7 +8,7 @@ from bot.telemetry.logger import validate_log_schema
 def test_config_final_logs_normalized_preset(capsys):
     env_path = Path('.env')
     backup = env_path.read_text() if env_path.exists() else None
-    env_path.write_text('STRATEGY_PRESET=scalping\n')
+    env_path.write_text('STRATEGY_PRESET=scalping\nBOT_MAX_CYCLES=1\nMTF_TIMEFRAMES=999999\n')
 
     try:
         code = main()
@@ -28,7 +28,7 @@ def test_config_final_logs_normalized_preset(capsys):
 def test_log_schema_shape_for_main_events(capsys):
     env_path = Path('.env')
     backup = env_path.read_text() if env_path.exists() else None
-    env_path.write_text('STRATEGY_PRESET=AUTO\n')
+    env_path.write_text('STRATEGY_PRESET=AUTO\nBOT_MAX_CYCLES=1\nMTF_TIMEFRAMES=999999\n')
 
     try:
         code = main()
@@ -49,7 +49,7 @@ def test_log_schema_shape_for_main_events(capsys):
     cycle_ids = {event['cycle_id'] for event in events}
     assert len(cycle_ids) >= 1
 
-    required_hash_events = {'ENV_BOOTSTRAP', 'CONFIG_FINAL', 'CONTROL_INPUTS', 'CONTROL_FINAL', 'MTF_DUE', 'MTF_FETCH', 'MTF_CACHE_UPDATE'}
+    required_hash_events = {'ENV_BOOTSTRAP', 'CONFIG_FINAL', 'CONTROL_INPUTS', 'CONTROL_FINAL', 'MTF_CYCLE_START', 'MTF_DUE', 'MTF_FETCH', 'MTF_CACHE_UPDATE', 'MTF_SKIP'}
     for event in events:
         assert validate_log_schema(event)
         if event['event'] in required_hash_events:

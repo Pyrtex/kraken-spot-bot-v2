@@ -7,7 +7,14 @@ from bot.main import main
 def test_redaction_in_config_final(monkeypatch, capsys):
     env_path = Path('.env')
     backup = env_path.read_text() if env_path.exists() else None
-    env_path.write_text('BOT_ENV=test\nSTRATEGY_PRESET=AUTO\nAPI_SECRET=do_not_log\nSTRICT_CONFIG=false\n')
+    env_path.write_text(
+        'BOT_ENV=test\n'
+        'STRATEGY_PRESET=AUTO\n'
+        'BOT_MAX_CYCLES=1\n'
+        'MTF_TIMEFRAMES=999999\n'
+        'API_SECRET=do_not_log\n'
+        'STRICT_CONFIG=false\n'
+    )
 
     try:
         code = main()

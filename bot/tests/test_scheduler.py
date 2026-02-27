@@ -1,8 +1,11 @@
+import json
+from pathlib import Path
+
 from bot.data.candle_cache import CandleCache
 from bot.scheduler.mtf_scheduler import MTFScheduler
 
 
-def test_due_logic_on_boundary():
+def test_due_exact_boundary():
     scheduler = MTFScheduler(
         timeframes=[60, 300, 900],
         primary_timeframe=300,
@@ -10,23 +13,12 @@ def test_due_logic_on_boundary():
         scheduler_margin_seconds=1,
     )
 
-    not_due = scheduler.due(now_ts=61, pairs=['BTCUSD'])
+    not_due = scheduler.due(now_ts=300, pairs=['BTCUSD'])
     assert not_due == []
 
-    due = scheduler.due(now_ts=62, pairs=['BTCUSD'])
-    assert any(item.timeframe == 60 for item in due)
-
-
-def test_no_duplicate_fetch():
-    cache = CandleCache()
-    cycle_id = 'c1'
-    pair = 'BTCUSD'
-    timeframe = 60
-    slot = 10
-
-    assert cache.should_fetch(pair, timeframe, cycle_id, slot)
-    cache.update(pair, timeframe, cycle_id, fetch_ts=1000, candles=[], due_slot=slot)
-    assert not cache.should_fetch(pair, timeframe, cycle_id, slot)
+    due = scheduler.due(now_ts=302, pairs=['BTCUSD'])
+    timeframes = [item.timeframe for item in due]
+    assert 60 in timeframes and 300 in timeframes
 
 
 def test_margin_behavior():
@@ -44,16 +36,35 @@ def test_margin_behavior():
     assert second == []
 
 
-def test_cache_update_logic():
-    cache = CandleCache()
-    cycle_id = 'c2'
-    candles = [
-        [1, 'o1', 'h1', 'l1', 'c1', 'v1'],
-        [2, 'o2', 'h2', 'l2', 'c2', 'v2'],
-        [3, 'o3', 'h3', 'l3', 'c3', 'v3'],
-    ]
+def test_no_duplicate_fetch_same_window(tmp_path):
+    cache = CandleCache(state_path=tmp_path / 'candle_state.json')
+    pair = 'BTCUSD'
+    timeframe = 60
+    due_start = 120
 
-    entry = cache.update('ETHUSD', 300, cycle_id, fetch_ts=2000, candles=candles, due_slot=5)
+    assert cache.should_fetch(pair, timeframe, due_start)
+    cache.update(pair, timeframe, fetch_ts=121, candles=[[60], [120], [180]])
+    assert not cache.should_fetch(pair, timeframe, due_start)
 
-    assert entry.last_fetch_timestamp == 2000
-    assert entry.last_complete_candle == candles[-2]
+
+def test_cache_persistence(tmp_path):
+    state_path = tmp_path / 'candle_state.json'
+    cache = CandleCache(state_path=state_path)
+    cache.update('ETHUSD', 300, fetch_ts=1000, candles=[[300], [600], [900]])
+
+    payload = json.loads(state_path.read_text())
+    assert 'ETHUSD:300' in payload
+    assert payload['ETHUSD:300']['last_fetch_ts'] == 1000
+
+
+def test_restart_state_recovery(tmp_path):
+    state_path = tmp_path / 'candle_state.json'
+    cache1 = CandleCache(state_path=state_path)
+    cache1.update('SOLUSD', 900, fetch_ts=1800, candles=[[900], [1800], [2700]])
+
+    cache2 = CandleCache(state_path=state_path)
+    entry = cache2.get('SOLUSD', 900)
+
+    assert entry is not None
+    assert entry.last_fetch_ts == 1800
+    assert not cache2.should_fetch('SOLUSD', 900, due_start_ts=1700)

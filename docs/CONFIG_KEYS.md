@@ -29,9 +29,12 @@ Unknown keys are rejected when `STRICT_CONFIG=true` (default).
 - `MTF_DUE_MARGIN_SECONDS` (int, default `2`)
 - `MTF_TIMEFRAMES` (list[str], default `60,300,900`)
 - `PRIMARY_TIMEFRAME` (int, default `300`)
+- `BOT_MAX_CYCLES` (int, default `0` for continuous run)
 
 ## Notes
 
 - `DRY_RUN=true` by default for safe startup behavior.
 - `STRATEGY_PRESET` is validated through the shared preset parser.
 - Sensitive key names matching `*TOKEN*`, `*KEY*`, `*SECRET*`, `*PASS*` are redacted in config snapshot logs.
+
+- Candle cache persists restart-safe state in `data/candle_state.json`.

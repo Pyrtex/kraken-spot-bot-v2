@@ -51,6 +51,7 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "MTF_TIMEFRAMES": ("list[str]", ["60", "300", "900"]),
     "MTF_DUE_MARGIN_SECONDS": ("int", 2),
     "CANDLE_SCHEDULER_MARGIN_SECONDS": ("int", 1),
+    "BOT_MAX_CYCLES": ("int", 0),
 }
 
 SENSITIVE_PATTERNS = ("TOKEN", "KEY", "SECRET", "PASS")
