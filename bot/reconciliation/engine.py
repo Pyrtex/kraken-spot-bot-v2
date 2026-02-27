@@ -285,6 +285,12 @@ class ReconciliationEngine:
 
         balances = {str(k).upper(): round(float(v), 8) for k, v in sorted(dict(balances_raw).items())} if isinstance(balances_raw, Mapping) else {"USD": 0.0}
 
+        # --- Fiat normalization (Kraken Z-prefix handling) ---
+        # Kraken may return fiat balances as ZUSD.
+        # Internally we standardize to USD to avoid downstream drift.
+        if "ZUSD" in balances:
+            balances["USD"] = round(float(balances.get("ZUSD", 0.0)), 8)
+
         positions: dict[str, float] = {}
         for key, value in balances.items():
             if key in {"USD", "ZUSD"}:
