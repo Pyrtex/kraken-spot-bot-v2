@@ -66,6 +66,7 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "OMS_ENABLE_LEDGER": ("bool", True),
     "OMS_MAX_LEDGER_SIZE": ("int", 10000),
     "OMS_STRICT_MODE": ("bool", True),
+    "EQUITY_ENABLE": ("bool", True),
     "UNIVERSE_TARGET_SIZE": ("int", 30),
     "CLUSTER_ENABLED": ("bool", True),
     "CLUSTER_MAX_PER_CLUSTER": ("int", 2),
