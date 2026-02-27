@@ -94,12 +94,21 @@ class KrakenBrokerAdapter:
         return sorted(fills, key=lambda f: (str(f.raw.get("time", "")), f.price, f.size, f.fee_usd, f.txid))
 
 
-    def get_balances(self, *, cycle_id: str) -> dict[str, float]:
+
+    def get_balances_with_meta(self, *, cycle_id: str) -> dict[str, Any]:
         response = self._safe_private_call("Balance", {})
+        errors = list(response.get("error", [])) if isinstance(response, dict) and isinstance(response.get("error", []), list) else []
+        auth_ok = True
+        last_auth_error = None
+        if errors:
+            auth_ok = False
+            last_auth_error = "|".join(str(e) for e in errors)[:160]
         result = response.get("result", {}) if isinstance(response, dict) else {}
-        if not isinstance(result, dict):
-            return {}
-        return {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))}
+        balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
+        return {"balances": balances, "auth_ok": auth_ok if isinstance(response, dict) else None, "last_auth_error": last_auth_error}
+
+    def get_balances(self, *, cycle_id: str) -> dict[str, float]:
+        return dict(self.get_balances_with_meta(cycle_id=cycle_id).get("balances", {}))
 
     def get_open_orders(self, *, cycle_id: str) -> list[dict[str, Any]]:
         response = self._safe_private_call("OpenOrders", {})

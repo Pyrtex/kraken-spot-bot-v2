@@ -32,6 +32,7 @@ class ConfigMeta:
 SCHEMA: dict[str, tuple[str, Any]] = {
     "BOT_ENV": ("str", "dev"),
     "BOT_LOG_LEVEL": ("str", "INFO"),
+    "TRADING_MODE": ("str", "PAPER"),
     "STRATEGY_PRESET": ("preset", "AUTO"),
     "USD_ONLY": ("bool", True),
     "CORE_PAIRS": ("list[str]", ["BTCUSD", "ETHUSD", "SOLUSD", "LINKUSD"]),
@@ -118,6 +119,11 @@ SCHEMA: dict[str, tuple[str, Any]] = {
     "CASH_KEY_DENYLIST": ("list[str]", []),
     "CASH_KEY_MIN_BALANCE": ("float", 0.0),
     "RECONCILIATION_MISSING_CASH_KEY_CRITICAL": ("bool", False),
+    "STARTUP_FAILFAST_ON_CREDS_MISSING": ("bool", False),
+    "STARTUP_FAILFAST_ON_AUTH_FAILED": ("bool", False),
+    "STARTUP_FAILFAST_ON_PREFLIGHT_FAIL": ("bool", False),
+    "STARTUP_PREFLIGHT_MIN_CASH_USD": ("float", 10.0),
+    "STARTUP_ALLOW_CORE_EMPTY": ("bool", False),
     "STARTUP_BOOTSTRAP_ENABLE": ("opt_bool", None),
     "STARTUP_BOOTSTRAP_MIN_CASH_USD": ("float", 10.0),
     "PRICE_FEED_ENABLE": ("opt_bool", None),
@@ -200,6 +206,25 @@ class BotConfig:
             values["RECONCILIATION_MODE"] = "EXCHANGE" if is_live_runtime else "INTERNAL"
         if int(values.get("CAPITAL_WARMUP_MAX_CYCLES", 0)) <= 0 and is_live_runtime:
             values["CAPITAL_WARMUP_MAX_CYCLES"] = 3
+
+        trading_mode = str(values.get("TRADING_MODE", "PAPER")).upper()
+        if trading_mode not in {"PAPER", "LIVE", "LIVE_STRICT", "TEST"}:
+            raise ConfigValidationError("TRADING_MODE must be one of PAPER,LIVE,LIVE_STRICT,TEST")
+        values["TRADING_MODE"] = trading_mode
+        if trading_mode in {"LIVE", "LIVE_STRICT"}:
+            values["DRY_RUN"] = False
+            values["BROKER_MODE"] = "LIVE"
+            values["KRAKEN_LIVE_ENABLE"] = True
+
+        if trading_mode == "LIVE_STRICT":
+            forced_overlay = {
+                "RECONCILIATION_MISSING_CASH_KEY_CRITICAL": True,
+                "STARTUP_FAILFAST_ON_CREDS_MISSING": True,
+                "STARTUP_FAILFAST_ON_AUTH_FAILED": True,
+                "STARTUP_FAILFAST_ON_PREFLIGHT_FAIL": True,
+            }
+            for key in sorted(forced_overlay):
+                values[key] = forced_overlay[key]
 
         return cls(
             _values=values,

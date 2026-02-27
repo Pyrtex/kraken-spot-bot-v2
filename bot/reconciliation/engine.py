@@ -15,6 +15,7 @@ from ..events.types import (
     RECONCILIATION_STATE_EVENT,
 )
 from ..telemetry.logger import compute_snapshot_hash, log_event
+from .capital_snapshot import compute_capital_snapshot, evaluate_preflight
 from .cash_key import resolve_cash_key
 from .models import ReconciliationReport, ReconciliationState
 
@@ -35,6 +36,7 @@ class ReconciliationEngine:
         self._bootstrap_cash_enable = bool(config.get("RECONCILIATION_BOOTSTRAP_CASH_ENABLE", False))
         self._bootstrap_cash_min_usd = round(float(config.get("RECONCILIATION_BOOTSTRAP_CASH_MIN_USD", 1.0)), 8)
         self._missing_cash_key_critical = bool(config.get("RECONCILIATION_MISSING_CASH_KEY_CRITICAL", False))
+        self._trading_mode = str(config.get("TRADING_MODE", "PAPER")).upper()
 
         self._last_portfolio_cash = 0.0
         self._last_positions_snapshot: dict[str, float] = {}
@@ -211,9 +213,9 @@ class ReconciliationEngine:
         exchange_balances, exchange_positions, exchange_orders, exchange_trades = self._exchange_truth(event.cycle_id)
 
         internal_cash = round(self._last_portfolio_cash, 8)
-        cash_resolution = resolve_cash_key(exchange_balances=exchange_balances, config=self._config)
-        exchange_cash = round(float(cash_resolution.exchange_cash), 8)
-        exchange_cash_key_used = str(cash_resolution.cash_key_used)
+        capital_snapshot = compute_capital_snapshot(exchange_balances=exchange_balances, config=self._config)
+        exchange_cash = round(float(capital_snapshot.cash_available_usd), 8)
+        exchange_cash_key_used = capital_snapshot.cash_key_resolved
         log_event(
             "RECONCILIATION_CASH_KEY_RESOLVED",
             module="reconciliation",
@@ -223,11 +225,48 @@ class ReconciliationEngine:
             cash_key_used=exchange_cash_key_used,
             exchange_cash=exchange_cash,
             internal_cash=internal_cash,
-            candidates_present=sorted(cash_resolution.candidates),
+            candidates_present=capital_snapshot.cash_key_candidates,
             preference=list(self._config.get("CASH_KEY_PREFERENCE", ["ZUSD", "USD"])),
             allowlist=list(self._config.get("CASH_KEY_ALLOWLIST", ["ZUSD", "USD"])),
             denylist=list(self._config.get("CASH_KEY_DENYLIST", [])),
-            reason=cash_resolution.reason,
+            reason=capital_snapshot.cash_key_reason,
+        )
+        preflight_status, preflight_reasons = evaluate_preflight(
+            config=self._config,
+            trading_mode=self._trading_mode,
+            api_key_present=bool(str(self._config.get("KRAKEN_API_KEY", "")).strip()),
+            api_secret_present=bool(str(self._config.get("KRAKEN_API_SECRET", "")).strip()),
+            auth_ok=None,
+            snapshot=capital_snapshot,
+            require_auth=False,
+            require_creds=self._trading_mode in {"LIVE", "LIVE_STRICT"},
+            min_cash_usd=float(self._config.get("STARTUP_PREFLIGHT_MIN_CASH_USD", 10.0)),
+            core_ready=True,
+        )
+        log_event(
+            "CAPITAL_PREFLIGHT",
+            module="reconciliation",
+            cycle_id=event.cycle_id,
+            snapshot_hash=snapshot_hash,
+            trading_mode=self._trading_mode,
+            environment=str(self._config.get("BOT_ENV", "dev")),
+            exchange_name="kraken",
+            api_key_present=bool(str(self._config.get("KRAKEN_API_KEY", "")).strip()),
+            api_secret_present=bool(str(self._config.get("KRAKEN_API_SECRET", "")).strip()),
+            auth_ok="unknown",
+            last_auth_error=None,
+            cash_key_resolved=capital_snapshot.cash_key_resolved,
+            cash_key_candidates=capital_snapshot.cash_key_candidates,
+            cash_key_reason=capital_snapshot.cash_key_reason,
+            balance_snapshot={
+                "total_equity_usd": capital_snapshot.total_equity_usd,
+                "cash_available_usd": capital_snapshot.cash_available_usd,
+                "notional_usd": capital_snapshot.notional_usd,
+                "dust_usd": capital_snapshot.dust_usd,
+            },
+            capital_state={"risk_halt": self._strict, "halt_reason": ""},
+            preflight_status=preflight_status,
+            fail_reasons=preflight_reasons,
         )
 
         balance_drift = round(abs(internal_cash - exchange_cash), 8)
@@ -249,7 +288,7 @@ class ReconciliationEngine:
         open_orders_match = float(order_drift) <= self._order_tolerance
 
         classification = self._classify_drift(balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, exchange_trades=exchange_trades)
-        if self._mode == "EXCHANGE" and self._strict and self._missing_cash_key_critical and exchange_cash_key_used == "NONE":
+        if self._mode == "EXCHANGE" and self._strict and self._missing_cash_key_critical and exchange_cash_key_used is None:
             classification = "CRITICAL"
         log_event("RECONCILIATION_CLASSIFIED", module="reconciliation", cycle_id=event.cycle_id, snapshot_hash=snapshot_hash, balance_drift=balance_drift, position_drift=position_drift, order_drift=order_drift, classification=classification)
 
@@ -350,9 +389,9 @@ class ReconciliationEngine:
             trades.append({str(k): item[k] for k in sorted(item)})
         return balances, positions, open_orders, trades
 
-    def _get_exchange_cash_usd(self, balances: dict[str, float]) -> tuple[float, str]:
+    def _get_exchange_cash_usd(self, balances: dict[str, float]) -> tuple[float, str | None]:
         resolution = resolve_cash_key(exchange_balances=balances, config=self._config)
-        return round(float(resolution.exchange_cash), 8), str(resolution.cash_key_used)
+        return round(float(resolution.exchange_cash), 8), resolution.cash_key_used
 
     def _maybe_bootstrap_cash(self, *, event: BaseEvent, snapshot_hash: str) -> BaseEvent | None:
         if not self._bootstrap_attempted:

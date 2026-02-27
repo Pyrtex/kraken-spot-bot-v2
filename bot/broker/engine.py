@@ -200,6 +200,22 @@ class BrokerEngine:
             return []
         return self._adapter.get_trades(cycle_id=cycle_id)
 
+
+    def get_auth_state(self, *, cycle_id: str) -> dict[str, Any]:
+        api_key_present = bool(str(self._config.get("KRAKEN_API_KEY", "")).strip())
+        api_secret_present = bool(str(self._config.get("KRAKEN_API_SECRET", "")).strip())
+        if self._mode != "LIVE":
+            return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+        if hasattr(self._adapter, "get_balances_with_meta"):
+            info = dict(self._adapter.get_balances_with_meta(cycle_id=cycle_id))
+            return {
+                "api_key_present": api_key_present,
+                "api_secret_present": api_secret_present,
+                "auth_ok": info.get("auth_ok"),
+                "last_auth_error": info.get("last_auth_error"),
+            }
+        return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+
     def get_ticker_price(self, *, pair: str, cycle_id: str) -> float:
         if self._mode != "LIVE":
             return 0.0

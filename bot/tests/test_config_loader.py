@@ -128,3 +128,25 @@ def test_reconciliation_bootstrap_cash_default_enabled_in_live(clean_files):
     cfg = BotConfig.load()
 
     assert cfg.get('RECONCILIATION_BOOTSTRAP_CASH_ENABLE') is True
+
+
+def test_trading_mode_live_strict_forces_overlay(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('STRICT_CONFIG=false\nTRADING_MODE=LIVE_STRICT\nSTARTUP_FAILFAST_ON_PREFLIGHT_FAIL=false\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('TRADING_MODE') == 'LIVE_STRICT'
+    assert cfg.get('STARTUP_FAILFAST_ON_PREFLIGHT_FAIL') is True
+    assert cfg.get('RECONCILIATION_MISSING_CASH_KEY_CRITICAL') is True
+
+
+def test_trading_mode_live_forces_live_runtime_flags(clean_files):
+    env_path, _ = clean_files
+    env_path.write_text('STRICT_CONFIG=false\nTRADING_MODE=LIVE\n')
+
+    cfg = BotConfig.load()
+
+    assert cfg.get('DRY_RUN') is False
+    assert cfg.get('BROKER_MODE') == 'LIVE'
+    assert cfg.get('KRAKEN_LIVE_ENABLE') is True

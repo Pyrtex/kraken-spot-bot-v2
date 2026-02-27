@@ -6,7 +6,7 @@ from typing import Any
 
 @dataclass(frozen=True)
 class CashKeyResolution:
-    cash_key_used: str
+    cash_key_used: str | None
     exchange_cash: float
     candidates: list[str]
     reason: str
@@ -23,13 +23,24 @@ def resolve_cash_key(
     denylist = {str(item).upper() for item in list(config.get("CASH_KEY_DENYLIST", []))}
     min_balance = round(float(config.get("CASH_KEY_MIN_BALANCE", 0.0)), 8)
 
-    balances = {str(k).upper(): round(float(v), 8) for k, v in dict(exchange_balances).items()}
+    raw_balances = dict(exchange_balances or {})
+    balances = {str(k).upper(): round(float(v), 8) for k, v in raw_balances.items()}
+    if not balances:
+        return CashKeyResolution(cash_key_used=None, exchange_cash=0.0, candidates=[], reason="MISSING_BALANCES")
 
     candidates: list[str] = []
+    invalid_digit_prefix = False
     for key in sorted(balances):
+        if _is_invalid_digit_prefix_usd_key(key):
+            invalid_digit_prefix = True
+            continue
         if not _is_valid_cash_asset_key(key):
             continue
         candidates.append(key)
+
+    if not candidates:
+        reason = "INVALID_DIGIT_PREFIX" if invalid_digit_prefix else "NO_USD_QUOTE_MATCH"
+        return CashKeyResolution(cash_key_used=None, exchange_cash=0.0, candidates=[], reason=reason)
 
     for key in preference:
         if key not in candidates:
@@ -43,28 +54,29 @@ def resolve_cash_key(
             continue
         return CashKeyResolution(cash_key_used=key, exchange_cash=amount, candidates=candidates, reason="preferred_found")
 
-    for key in sorted(candidates):
-        if key in denylist:
-            continue
-        if key not in allowlist:
-            continue
+    allowlisted = [k for k in candidates if k in allowlist and k not in denylist]
+    if not allowlisted:
+        return CashKeyResolution(cash_key_used=None, exchange_cash=0.0, candidates=candidates, reason="ALL_DENIED")
+
+    for key in sorted(allowlisted):
         amount = round(float(balances.get(key, 0.0)), 8)
-        if amount < min_balance:
-            continue
-        return CashKeyResolution(cash_key_used=key, exchange_cash=amount, candidates=candidates, reason="fallback_allowlisted")
+        if amount >= min_balance:
+            return CashKeyResolution(cash_key_used=key, exchange_cash=amount, candidates=candidates, reason="fallback_allowlisted")
 
     if trade_balance and isinstance(trade_balance, dict):
-        if "eb" in trade_balance:
-            try:
-                eb = round(float(trade_balance.get("eb", 0.0)), 8)
-            except (TypeError, ValueError):
-                eb = 0.0
-            if eb >= min_balance:
-                return CashKeyResolution(cash_key_used="NONE", exchange_cash=0.0, candidates=candidates, reason="trade_balance_only")
+        try:
+            eb = round(float(trade_balance.get("eb", 0.0)), 8)
+        except (TypeError, ValueError):
+            eb = 0.0
+        if eb >= min_balance:
+            return CashKeyResolution(cash_key_used=None, exchange_cash=0.0, candidates=candidates, reason="BELOW_MIN_BALANCE")
 
-    if not candidates:
-        return CashKeyResolution(cash_key_used="NONE", exchange_cash=0.0, candidates=[], reason="none_found")
-    return CashKeyResolution(cash_key_used="NONE", exchange_cash=0.0, candidates=candidates, reason="no_allowlisted_candidate")
+    return CashKeyResolution(cash_key_used=None, exchange_cash=0.0, candidates=candidates, reason="BELOW_MIN_BALANCE")
+
+
+def _is_invalid_digit_prefix_usd_key(key: str) -> bool:
+    sym = str(key).upper().strip()
+    return bool(sym) and sym[0].isdigit() and sym.endswith("USD")
 
 
 def _is_valid_cash_asset_key(key: str) -> bool:

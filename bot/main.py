@@ -25,6 +25,7 @@ from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .persistence import PersistenceEngine, RuntimeStateSnapshot
 from .universe import build_rotation, build_universe
 from .exchange.kraken_client import KrakenClient
+from .reconciliation.capital_snapshot import compute_capital_snapshot, evaluate_preflight
 
 
 def main() -> int:
@@ -177,22 +178,90 @@ def main() -> int:
         bus.register_handler(PERSISTENCE_STATE_EVENT, persistence_engine.handle_persistence_state_event)
 
 
+    trading_mode = str(config.get("TRADING_MODE", "PAPER")).upper()
+    strict_mode = trading_mode == "LIVE_STRICT"
+    forced_overlay = []
+    if strict_mode:
+        forced_overlay = [
+            "RECONCILIATION_MISSING_CASH_KEY_CRITICAL=true",
+            "STARTUP_FAILFAST_ON_CREDS_MISSING=true",
+            "STARTUP_FAILFAST_ON_AUTH_FAILED=true",
+            "STARTUP_FAILFAST_ON_PREFLIGHT_FAIL=true",
+        ]
+
+    auth_state = broker_engine.get_auth_state(cycle_id=startup_cycle_id)
+    balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+    capital_snapshot = compute_capital_snapshot(exchange_balances=balances, config=config)
+    required_cores = {str(p).upper() for p in list(config.require("CORE_PAIRS"))}
+    core_ready = bool(config.get("STARTUP_ALLOW_CORE_EMPTY", False)) or required_cores.issubset(set(rotation.get("core", [])))
+    min_cash = round(float(config.get("STARTUP_PREFLIGHT_MIN_CASH_USD", config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0))), 8)
+    preflight_status, fail_reasons = evaluate_preflight(
+        config=config,
+        trading_mode=trading_mode,
+        api_key_present=bool(auth_state.get("api_key_present", False)),
+        api_secret_present=bool(auth_state.get("api_secret_present", False)),
+        auth_ok=auth_state.get("auth_ok"),
+        snapshot=capital_snapshot,
+        require_auth=trading_mode in {"LIVE", "LIVE_STRICT"},
+        require_creds=trading_mode in {"LIVE", "LIVE_STRICT"},
+        min_cash_usd=min_cash,
+        core_ready=core_ready,
+    )
+
+    log_event(
+        "CAPITAL_PREFLIGHT",
+        module="main",
+        cycle_id=startup_cycle_id,
+        snapshot_hash=compute_snapshot_hash({"status": preflight_status, "reasons": fail_reasons, "mode": trading_mode}),
+        trading_mode=trading_mode,
+        environment=environment,
+        exchange_name="kraken",
+        api_key_present=bool(auth_state.get("api_key_present", False)),
+        api_secret_present=bool(auth_state.get("api_secret_present", False)),
+        auth_ok=("unknown" if auth_state.get("auth_ok") is None else bool(auth_state.get("auth_ok"))),
+        last_auth_error=auth_state.get("last_auth_error"),
+        cash_key_resolved=capital_snapshot.cash_key_resolved,
+        cash_key_candidates=capital_snapshot.cash_key_candidates,
+        cash_key_reason=capital_snapshot.cash_key_reason,
+        balance_snapshot={
+            "total_equity_usd": capital_snapshot.total_equity_usd,
+            "cash_available_usd": capital_snapshot.cash_available_usd,
+            "notional_usd": capital_snapshot.notional_usd,
+            "dust_usd": capital_snapshot.dust_usd,
+        },
+        capital_state={"risk_halt": False, "halt_reason": ""},
+        preflight_status=preflight_status,
+        fail_reasons=fail_reasons,
+    )
+
+    log_event(
+        "MODE_EFFECTIVE",
+        module="main",
+        cycle_id=startup_cycle_id,
+        snapshot_hash=compute_snapshot_hash({"trading_mode": trading_mode, "strict": strict_mode, "status": preflight_status}),
+        trading_mode=trading_mode,
+        strict=strict_mode,
+        forced_overlay_applied=forced_overlay,
+        preflight_status=preflight_status,
+    )
+
+    if preflight_status == "FAIL":
+        if trading_mode == "LIVE_STRICT" and bool(config.get("STARTUP_FAILFAST_ON_PREFLIGHT_FAIL", True)):
+            log_event("PREFLIGHT_ABORTED", level="CRITICAL", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"reasons": fail_reasons}), reasons=fail_reasons)
+            return 2
+        if trading_mode == "LIVE":
+            log_event("PREFLIGHT_FAILED", level="WARNING", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"reasons": fail_reasons}), reasons=fail_reasons)
+        global_state_ref.apply(trading_enabled=False, halt_reason="CAPITAL", snapshot_hash=compute_snapshot_hash({"reason": "preflight_fail", "reasons": fail_reasons}))
+
     if bool(config.get("STARTUP_BOOTSTRAP_ENABLE", False)) and (not bool(config.require("DRY_RUN"))):
         bootstrap_payload = {"pairs": pairs, "mode": "LIVE"}
         log_event("STARTUP_BOOTSTRAP_BEGIN", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash(bootstrap_payload), **bootstrap_payload)
 
-        exchange_cash = 0.0
-        exchange_key = "NONE"
-        balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
-        if isinstance(balances, dict):
-            exchange_cash = round(float(balances.get("USD", balances.get("ZUSD", 0.0))), 8)
-            if "USD" in balances and round(float(balances.get("USD", 0.0)), 8) > 0:
-                exchange_key = "USD"
-            elif "ZUSD" in balances:
-                exchange_key = "ZUSD"
+        exchange_cash = capital_snapshot.cash_available_usd
+        exchange_key = capital_snapshot.cash_key_resolved
 
-        min_cash = round(float(config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0)), 8)
-        if exchange_cash >= min_cash:
+        min_cash_bootstrap = round(float(config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0)), 8)
+        if exchange_cash >= min_cash_bootstrap:
             bus.publish(
                 BaseEvent(
                     event_id="",
