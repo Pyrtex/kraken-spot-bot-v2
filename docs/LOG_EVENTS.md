@@ -51,6 +51,12 @@ No other top-level fields are allowed.
   - payload: `dynamic`, `cluster_counts`
 - `ROTATION_RESULT`
   - payload: `core`, `dynamic`, `active_pairs`, `cluster_counts`
+- `STRATEGY_EVALUATED`
+  - payload: `pairs`, `timeframe`, `cluster_counts`, `total_signals`
+- `SIGNAL_GENERATED`
+  - payload: `signal`, `cluster_counts`, `total_signals`
+- `SIGNAL_BATCH_COMPLETE`
+  - payload: `signals`, `cluster_counts`, `total_signals`
 - `EXCHANGE_CALL`
   - payload: `endpoint`, `params`, `attempt`
 - `EXCHANGE_RESPONSE`

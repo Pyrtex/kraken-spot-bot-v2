@@ -10,6 +10,7 @@ from .exchange.kraken_client import KrakenClient
 from .scheduler.mtf_scheduler import MTFScheduler
 from .telemetry.logger import compute_snapshot_hash, log_event, new_cycle_id
 from .universe import build_rotation, build_universe
+from .strategy import StrategyEngine
 
 
 def main() -> int:
@@ -44,6 +45,7 @@ def main() -> int:
     )
     cache = CandleCache()
     client = KrakenClient(max_rps=int(config.require("KRAKEN_MAX_RPS")), timeout_seconds=int(config.require("KRAKEN_TIMEOUT_SECONDS")))
+    strategy = StrategyEngine()
 
     if bool(config.require("DRY_RUN")):
         asset_pairs = {
@@ -69,6 +71,7 @@ def main() -> int:
         cycle_id=startup_cycle_id,
     )
     pairs = rotation["active_pairs"]
+    cluster_by_pair = {item["symbol"]: item["cluster"] for item in universe_payload["pairs"]}
     poll_interval = max(1, min(timeframes))
     max_cycles = int(config.require("BOT_MAX_CYCLES"))
     cycles_done = 0
@@ -123,6 +126,15 @@ def main() -> int:
                 "last_complete_candle_ts": entry.last_complete_candle_ts,
             }
             log_event("MTF_CACHE_UPDATE", module="scheduler", cycle_id=cycle_id, snapshot_hash=compute_snapshot_hash(update_payload), **update_payload)
+
+        signals = strategy.evaluate(
+            active_pairs=pairs,
+            timeframe=int(config.require("PRIMARY_TIMEFRAME")),
+            cache=cache,
+            cluster_by_pair=cluster_by_pair,
+            cycle_id=cycle_id,
+        )
+        _ = signals
 
         cycles_done += 1
         if max_cycles <= 0 or cycles_done < max_cycles:
