@@ -35,6 +35,7 @@ from bot.config import BotConfig
 
 
 def test_config_merges_env_and_overrides(monkeypatch):
+    assert hasattr(BotConfig, "from_sources")
     monkeypatch.setenv("BOT_ENV", "staging")
     monkeypatch.setenv("BOT_EXCHANGE", "kraken")
 
