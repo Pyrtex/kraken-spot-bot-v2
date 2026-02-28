@@ -96,16 +96,43 @@ class KrakenBrokerAdapter:
 
 
     def get_balances_with_meta(self, *, cycle_id: str) -> dict[str, Any]:
-        response = self._safe_private_call("Balance", {})
-        errors = list(response.get("error", [])) if isinstance(response, dict) and isinstance(response.get("error", []), list) else []
-        auth_ok = True
-        last_auth_error = None
-        if errors:
-            auth_ok = False
-            last_auth_error = "|".join(str(e) for e in errors)[:160]
-        result = response.get("result", {}) if isinstance(response, dict) else {}
-        balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
-        return {"balances": balances, "auth_ok": auth_ok if isinstance(response, dict) else None, "last_auth_error": last_auth_error}
+        log_event("EXCHANGE_CALL", module="exchange", cycle_id=cycle_id, endpoint="Balance", params={}, attempt=1)
+        try:
+            response = self._safe_private_call("Balance", {})
+            errors = list(response.get("error", [])) if isinstance(response, dict) and isinstance(response.get("error", []), list) else []
+            last_balance_error = None
+            if errors:
+                last_balance_error = "|".join(str(e) for e in errors)[:160]
+                result = response.get("result", {}) if isinstance(response, dict) else {}
+                balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
+                return {
+                    "balances": balances,
+                    "auth_ok": False,
+                    "last_auth_error": last_balance_error,
+                    "balance_call_attempted": True,
+                    "balance_call_ok": False,
+                    "last_balance_error": last_balance_error,
+                }
+            result = response.get("result", {}) if isinstance(response, dict) else {}
+            balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
+            return {
+                "balances": balances,
+                "auth_ok": True if isinstance(response, dict) else None,
+                "last_auth_error": None,
+                "balance_call_attempted": True,
+                "balance_call_ok": True,
+                "last_balance_error": None,
+            }
+        except Exception as exc:
+            last_balance_error = str(exc)[:160]
+            return {
+                "balances": {},
+                "auth_ok": None,
+                "last_auth_error": last_balance_error,
+                "balance_call_attempted": True,
+                "balance_call_ok": False,
+                "last_balance_error": last_balance_error,
+            }
 
     def get_balances(self, *, cycle_id: str) -> dict[str, float]:
         return dict(self.get_balances_with_meta(cycle_id=cycle_id).get("balances", {}))

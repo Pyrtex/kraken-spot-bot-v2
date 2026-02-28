@@ -189,9 +189,23 @@ def main() -> int:
             "STARTUP_FAILFAST_ON_PREFLIGHT_FAIL=true",
         ]
 
-    auth_state = broker_engine.get_auth_state(cycle_id=startup_cycle_id)
-    balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+    # Always attempt Balance fetch when TRADING_MODE is LIVE/LIVE_STRICT so
+    # CAPITAL_PREFLIGHT has accurate balance diagnostics regardless of universe state.
+    force_balance = trading_mode in {"LIVE", "LIVE_STRICT"}
+    auth_state = broker_engine.get_auth_state(cycle_id=startup_cycle_id, force_balance_call=force_balance)
+    balance_call_attempted = bool(auth_state.get("balance_call_attempted", False))
+    balance_call_ok = auth_state.get("balance_call_ok")  # True / False / None
+    last_balance_error = auth_state.get("last_balance_error")
+
+    # Use balances captured during the preflight Balance call when successful;
+    # fall back to broker get_balances() for non-LIVE modes (returns {} there).
+    if balance_call_attempted and balance_call_ok:
+        balances: dict[str, float] = dict(auth_state.get("balances", {}))
+    else:
+        balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+
     capital_snapshot = compute_capital_snapshot(exchange_balances=balances, config=config)
+    balance_keys_sample = list(balances.keys())[:5]
     required_cores = {str(p).upper() for p in list(config.require("CORE_PAIRS"))}
     core_ready = bool(config.get("STARTUP_ALLOW_CORE_EMPTY", False)) or required_cores.issubset(set(rotation.get("core", [])))
     min_cash = round(float(config.get("STARTUP_PREFLIGHT_MIN_CASH_USD", config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0))), 8)
@@ -206,6 +220,8 @@ def main() -> int:
         require_creds=trading_mode in {"LIVE", "LIVE_STRICT"},
         min_cash_usd=min_cash,
         core_ready=core_ready,
+        balance_call_attempted=balance_call_attempted,
+        balance_call_ok=balance_call_ok,
     )
 
     log_event(
@@ -220,6 +236,10 @@ def main() -> int:
         api_secret_present=bool(auth_state.get("api_secret_present", False)),
         auth_ok=("unknown" if auth_state.get("auth_ok") is None else bool(auth_state.get("auth_ok"))),
         last_auth_error=auth_state.get("last_auth_error"),
+        balance_call_attempted=balance_call_attempted,
+        balance_call_ok=(balance_call_ok if balance_call_attempted else None),
+        last_balance_error=last_balance_error,
+        balance_keys_sample=balance_keys_sample,
         cash_key_resolved=capital_snapshot.cash_key_resolved,
         cash_key_candidates=capital_snapshot.cash_key_candidates,
         cash_key_reason=capital_snapshot.cash_key_reason,
@@ -370,32 +390,8 @@ def main() -> int:
             sleep_for = max(0, next_tick - int(time.time()))
             time.sleep(sleep_for)
 
-from .config import BotConfig
-from .telemetry.logging import build_bootstrap_event, configure_logger
-
-
-def main() -> int:
-    config = BotConfig.from_sources()
-    logger = configure_logger(level=config.log_level)
-
-    bootstrap = build_bootstrap_event(
-        environment=config.environment,
-        payload={
-            "exchange": config.exchange,
-            "base_currency": config.base_currency,
-            "quote_currency": config.quote_currency,
-        },
-    )
-
-    logger.info(
-        "ENV_BOOTSTRAP",
-        extra={
-            "event": bootstrap.event,
-            "environment": bootstrap.environment,
-            "payload": bootstrap.payload,
-        },
-    )
     return 0
+
 
 
 if __name__ == "__main__":

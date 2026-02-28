@@ -201,11 +201,20 @@ class BrokerEngine:
         return self._adapter.get_trades(cycle_id=cycle_id)
 
 
-    def get_auth_state(self, *, cycle_id: str) -> dict[str, Any]:
+    def get_auth_state(self, *, cycle_id: str, force_balance_call: bool = False) -> dict[str, Any]:
         api_key_present = bool(str(self._config.get("KRAKEN_API_KEY", "")).strip())
         api_secret_present = bool(str(self._config.get("KRAKEN_API_SECRET", "")).strip())
-        if self._mode != "LIVE":
-            return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+        if self._mode != "LIVE" and not force_balance_call:
+            return {
+                "api_key_present": api_key_present,
+                "api_secret_present": api_secret_present,
+                "auth_ok": None,
+                "last_auth_error": None,
+                "balance_call_attempted": False,
+                "balance_call_ok": None,
+                "last_balance_error": None,
+                "balances": {},
+            }
         if hasattr(self._adapter, "get_balances_with_meta"):
             info = dict(self._adapter.get_balances_with_meta(cycle_id=cycle_id))
             return {
@@ -213,8 +222,21 @@ class BrokerEngine:
                 "api_secret_present": api_secret_present,
                 "auth_ok": info.get("auth_ok"),
                 "last_auth_error": info.get("last_auth_error"),
+                "balance_call_attempted": bool(info.get("balance_call_attempted", True)),
+                "balance_call_ok": info.get("balance_call_ok"),
+                "last_balance_error": info.get("last_balance_error"),
+                "balances": dict(info.get("balances", {})),
             }
-        return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+        return {
+            "api_key_present": api_key_present,
+            "api_secret_present": api_secret_present,
+            "auth_ok": None,
+            "last_auth_error": None,
+            "balance_call_attempted": False,
+            "balance_call_ok": None,
+            "last_balance_error": None,
+            "balances": {},
+        }
 
     def get_ticker_price(self, *, pair: str, cycle_id: str) -> float:
         if self._mode != "LIVE":

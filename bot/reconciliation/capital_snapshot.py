@@ -62,11 +62,16 @@ def evaluate_preflight(
     require_creds: bool,
     min_cash_usd: float,
     core_ready: bool,
+    balance_call_attempted: bool = False,
+    balance_call_ok: bool | None = None,
 ) -> tuple[str, list[str]]:
     ordered: list[tuple[str, bool]] = [
         ("NO_API_CREDS", require_creds and ((not api_key_present) or (not api_secret_present))),
         ("AUTH_FAILED", require_auth and (auth_ok is False)),
-        ("CASH_KEY_MISSING", snapshot.cash_key_resolved is None),
+        # BALANCE_CALL_FAILED: attempted but call failed (exception or Kraken error)
+        ("BALANCE_CALL_FAILED", balance_call_attempted and balance_call_ok is False),
+        # CASH_KEY_MISSING: only when balance was successfully fetched but no USD key found
+        ("CASH_KEY_MISSING", balance_call_attempted and balance_call_ok is True and snapshot.cash_key_resolved is None),
         ("CASH_BALANCE_ZERO", snapshot.cash_available_usd <= 0.0),
         ("EQUITY_ZERO", snapshot.total_equity_usd <= 0.0),
         ("MARKET_DATA_UNAVAILABLE", snapshot.market_data_unavailable),
