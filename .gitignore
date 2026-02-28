@@ -1,0 +1,33 @@
+# Environment
+.env
+.env.*
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Pytest
+.pytest_cache/
+
+# Coverage
+.coverage
+htmlcov/
+
+# Runtime data
+data/*
+!data/.gitkeep
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/

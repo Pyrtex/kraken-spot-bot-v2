@@ -1,5 +1,11 @@
 # Kraken Spot Bot v2
 
+Supported strategy presets are strictly:
+
+- `AUTO`
+- `SCALPING`
+- `TEST`
+
 Canonical rebuild documentation lives in `docs/`:
 
 - `docs/SPEC.md`
