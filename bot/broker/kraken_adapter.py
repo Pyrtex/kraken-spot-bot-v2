@@ -21,6 +21,13 @@ class KrakenBrokerAdapter:
         self._tokens = float(self._rate_limit_burst)
         self._last_refill = self._monotonic()
 
+        self._balance_inflight: bool = False
+        self._balance_last_result: dict[str, Any] | None = None
+        self._balance_last_call_ts: float = 0.0
+        self._balance_min_interval_s: float = (
+            max(0.0, float(config.get("PRIVATE_MIN_INTERVAL_MS", 250))) / 1000.0
+        )
+
     def place_order_live(self, *, order_request: dict[str, Any], cycle_id: str, snapshot_hash: str, order_id: str) -> dict[str, Any]:
         pair = str(order_request.get("pair", "")).upper()
         side = str(order_request.get("side", "buy")).lower()
@@ -96,43 +103,89 @@ class KrakenBrokerAdapter:
 
 
     def get_balances_with_meta(self, *, cycle_id: str) -> dict[str, Any]:
-        log_event("EXCHANGE_CALL", module="exchange", cycle_id=cycle_id, endpoint="Balance", params={}, attempt=1)
+        # ── Re-entrancy / single-flight guard ───────────────────────────────
+        if self._balance_inflight:
+            if self._balance_last_result is None:
+                log_event("BALANCE_REENTRANCY", module="exchange",
+                          cycle_id=cycle_id, error="inflight_no_last_result")
+                return {
+                    "balances": {}, "auth_ok": None, "last_auth_error": None,
+                    "balance_call_attempted": True, "balance_call_ok": False,
+                    "last_balance_error": "inflight_no_last_result",
+                }
+            log_event("BALANCE_SINGLEFLIGHT_HIT", module="exchange", cycle_id=cycle_id)
+            return dict(self._balance_last_result)
+
+        # ── Min-interval rate limiter ────────────────────────────────────────
+        now = self._monotonic()
+        since_last = now - self._balance_last_call_ts
+        if self._balance_last_call_ts > 0.0 and since_last < self._balance_min_interval_s:
+            wait_s = self._balance_min_interval_s - since_last
+            log_event("BALANCE_RATE_LIMIT_WAIT", module="exchange", cycle_id=cycle_id,
+                      wait_ms=int(wait_s * 1000))
+            self._sleep(wait_s)
+
+        # ── Stamp timestamp BEFORE HTTP call (prevents burst on fast failure/re-entry) ──
+        self._balance_last_call_ts = self._monotonic()
+        self._balance_inflight = True
+
+        log_event("EXCHANGE_CALL", module="exchange", cycle_id=cycle_id,
+                  endpoint="Balance", params={}, attempt=1)
+        t0 = self._monotonic()
         try:
             response = self._safe_private_call("Balance", {})
-            errors = list(response.get("error", [])) if isinstance(response, dict) and isinstance(response.get("error", []), list) else []
-            last_balance_error = None
+            latency_ms = int((self._monotonic() - t0) * 1000)
+            errors = (
+                list(response.get("error", []))
+                if isinstance(response, dict) and isinstance(response.get("error", []), list)
+                else []
+            )
+            result_raw = response.get("result", {}) if isinstance(response, dict) else {}
+            balances = (
+                {str(k).upper(): _norm8(v)
+                 for k, v in sorted(result_raw.items(), key=lambda item: str(item[0]))}
+                if isinstance(result_raw, dict) else {}
+            )
             if errors:
                 last_balance_error = "|".join(str(e) for e in errors)[:160]
-                result = response.get("result", {}) if isinstance(response, dict) else {}
-                balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
-                return {
-                    "balances": balances,
-                    "auth_ok": False,
+                log_event("EXCHANGE_RESPONSE", module="exchange", cycle_id=cycle_id,
+                          endpoint="Balance", status="error", latency_ms=latency_ms,
+                          attempt=1, error=last_balance_error)
+                out: dict[str, Any] = {
+                    "balances": balances, "auth_ok": False,
                     "last_auth_error": last_balance_error,
-                    "balance_call_attempted": True,
-                    "balance_call_ok": False,
+                    "balance_call_attempted": True, "balance_call_ok": False,
                     "last_balance_error": last_balance_error,
                 }
-            result = response.get("result", {}) if isinstance(response, dict) else {}
-            balances = {str(k).upper(): _norm8(v) for k, v in sorted(result.items(), key=lambda item: str(item[0]))} if isinstance(result, dict) else {}
-            return {
-                "balances": balances,
-                "auth_ok": True if isinstance(response, dict) else None,
-                "last_auth_error": None,
-                "balance_call_attempted": True,
-                "balance_call_ok": True,
-                "last_balance_error": None,
-            }
+            else:
+                log_event("EXCHANGE_RESPONSE", module="exchange", cycle_id=cycle_id,
+                          endpoint="Balance", status="ok", latency_ms=latency_ms,
+                          attempt=1, keys_count=len(balances))
+                out = {
+                    "balances": balances,
+                    "auth_ok": True if isinstance(response, dict) else None,
+                    "last_auth_error": None,
+                    "balance_call_attempted": True, "balance_call_ok": True,
+                    "last_balance_error": None,
+                }
+            self._balance_last_result = dict(out)
+            return out
         except Exception as exc:
+            latency_ms = int((self._monotonic() - t0) * 1000)
             last_balance_error = str(exc)[:160]
-            return {
-                "balances": {},
-                "auth_ok": None,
+            log_event("EXCHANGE_ERROR", module="exchange", cycle_id=cycle_id,
+                      endpoint="Balance", error=last_balance_error,
+                      exc_type=type(exc).__name__, latency_ms=latency_ms, attempt=1)
+            out = {
+                "balances": {}, "auth_ok": None,
                 "last_auth_error": last_balance_error,
-                "balance_call_attempted": True,
-                "balance_call_ok": False,
+                "balance_call_attempted": True, "balance_call_ok": False,
                 "last_balance_error": last_balance_error,
             }
+            self._balance_last_result = dict(out)
+            return out
+        finally:
+            self._balance_inflight = False
 
     def get_balances(self, *, cycle_id: str) -> dict[str, float]:
         return dict(self.get_balances_with_meta(cycle_id=cycle_id).get("balances", {}))

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import asdict
 from typing import Any
 from collections.abc import Mapping
@@ -18,6 +19,9 @@ from ..global_state.state import GlobalTradingStateRef
 
 _REQUIRED_LIVE_TOKEN = "I_UNDERSTAND_LIVE_TRADING"
 
+_BALANCE_CACHE_MAX = 5    # max distinct cycle_ids retained in LRU cycle cache
+_BALANCE_TTL_S    = 0.8   # seconds: time-based backstop across different cycle_ids
+
 
 class BrokerEngine:
     def __init__(self, config: Any, *, allowed_pairs: list[str] | None = None, risk_guard_state: RiskGuardState | None = None, global_state_ref: GlobalTradingStateRef | None = None) -> None:
@@ -33,6 +37,12 @@ class BrokerEngine:
         self._last_reference_prices: dict[str, float] = {}
         self._idempotency_enabled = bool(config.get("KRAKEN_IDEMPOTENCY_ENABLE", True))
         self._idempotency_store: dict[str, dict[str, Any]] = {}
+
+        self._balance_cache: dict[str, dict[str, float]] = {}
+        self._balance_cache_keys: list[str] = []
+        self._balance_last_ts: float = 0.0
+        self._balance_last_copy: dict[str, float] = {}
+        self._balance_dirty: bool = False
 
         self._exec_sim_cfg = ExecSimConfig(
             enable=bool(config.get("EXEC_SIM_ENABLE", True)),
@@ -188,7 +198,45 @@ class BrokerEngine:
     def get_balances(self, *, cycle_id: str) -> dict[str, float]:
         if self._mode != "LIVE":
             return {}
-        return self._adapter.get_balances(cycle_id=cycle_id)
+
+        # Layer 1 — per-cycle dedup: same cycle_id called multiple times in one event batch
+        if cycle_id in self._balance_cache:
+            log_event("BALANCE_CYCLE_CACHE_HIT", module="broker", cycle_id=cycle_id)
+            return dict(self._balance_cache[cycle_id])
+
+        # Layer 2 — TTL backstop: different cycle_ids arriving faster than TTL window
+        now = time.monotonic()
+        if (
+            not self._balance_dirty
+            and self._balance_last_ts > 0.0
+            and (now - self._balance_last_ts) < _BALANCE_TTL_S
+        ):
+            log_event("BALANCE_TTL_CACHE_HIT", module="broker", cycle_id=cycle_id,
+                      age_ms=int((now - self._balance_last_ts) * 1000))
+            self._balance_cache[cycle_id] = dict(self._balance_last_copy)
+            self._balance_cache_keys.append(cycle_id)
+            if len(self._balance_cache_keys) > _BALANCE_CACHE_MAX:
+                evict = self._balance_cache_keys.pop(0)
+                self._balance_cache.pop(evict, None)
+            return dict(self._balance_last_copy)
+
+        # Cache miss — delegate to adapter (adapter handles its own min-interval guard)
+        result = self._adapter.get_balances(cycle_id=cycle_id)
+
+        self._balance_cache[cycle_id] = dict(result)
+        self._balance_cache_keys.append(cycle_id)
+        if len(self._balance_cache_keys) > _BALANCE_CACHE_MAX:
+            evict = self._balance_cache_keys.pop(0)
+            self._balance_cache.pop(evict, None)
+        self._balance_last_ts = time.monotonic()
+        self._balance_last_copy = dict(result)
+        self._balance_dirty = False
+        return dict(result)
+
+    def invalidate_balance_cache(self, *, reason: str | None = None) -> None:
+        """Force the next get_balances() call to bypass the TTL cache."""
+        self._balance_dirty = True
+        log_event("BALANCE_CACHE_INVALIDATED", module="broker", reason=reason)
 
     def get_open_orders(self, *, cycle_id: str) -> list[dict[str, Any]]:
         if self._mode != "LIVE":
@@ -370,4 +418,6 @@ class BrokerEngine:
 
         snapshot_hash = compute_snapshot_hash({"order": asdict(order), "fills": [asdict(fill) for fill in fills], "cycle_id": cycle_id, "cluster": cluster, "status": status, "txids": txids})
         result = BrokerResult(ok=status in {"SUBMITTED", "OPEN", "CANCELED", "DUPLICATE_SUPPRESSED", "FILLED"}, mode="LIVE", order=order, fills=fills, error_code=response.get("error_code"), error_message=response.get("error_detail"), snapshot_hash=snapshot_hash, cycle_id=cycle_id, cluster=cluster)
+        if result.ok:
+            self.invalidate_balance_cache(reason="order_executed")
         return {"result": result, "status": status, "txids": txids, "error_detail": response.get("error_detail")}
