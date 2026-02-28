@@ -34,6 +34,10 @@ Only these presets are valid in v2:
 - `TEST`
 
 No legacy preset or legacy routing alias is allowed in v2.
+Explicitly removed from v2:
+
+- `FULL_AUTO`
+- legacy/non-deterministic routing presets or aliases
 
 ## 4) Control Plane Determinism
 
