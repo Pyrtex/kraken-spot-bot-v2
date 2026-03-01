@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -19,6 +22,9 @@ class KrakenClient:
     timeout_seconds: int = 10
     max_retries: int = 3
     base_url: str = "https://api.kraken.com/0/public"
+    private_base_url: str = "https://api.kraken.com/0/private"
+    api_key: str = field(default="", repr=False)
+    api_secret: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         self._limiter = RateLimiter(max_rps=self.max_rps)
@@ -55,6 +61,46 @@ class KrakenClient:
         first_key = next(iter(result))
         ticker = result.get(first_key)
         return ticker if isinstance(ticker, dict) else {}
+
+    def request_private(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Make HMAC-signed POST request to Kraken private API.
+
+        Returns the parsed JSON dict on success or an empty dict on hard failure.
+        Kraken API errors (non-empty "error" list) are returned as-is for the
+        caller to inspect; they are NOT treated as hard failures here.
+        """
+        nonce = str(int(time.time() * 1000))
+        post_fields = {"nonce": nonce, **{str(k): str(v) for k, v in payload.items()}}
+        post_data_str = urlencode(post_fields)
+        post_data_bytes = post_data_str.encode("utf-8")
+        path = f"/0/private/{method}"
+
+        sha256_hash = hashlib.sha256((nonce + post_data_str).encode("utf-8")).digest()
+        try:
+            mac = hmac.new(
+                base64.b64decode(self.api_secret),
+                path.encode("utf-8") + sha256_hash,
+                hashlib.sha512,
+            )
+            signature = base64.b64encode(mac.digest()).decode("utf-8")
+        except Exception:
+            # Invalid secret (empty, not base64, etc.) — surface as empty response;
+            # the adapter will map this to BALANCE_RESULT_MISSING.
+            return {}
+
+        url = f"{self.private_base_url}/{method}"
+        headers = {
+            "API-Key": self.api_key,
+            "API-Sign": signature,
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        try:
+            request = Request(url=url, method="POST", data=post_data_bytes, headers=headers)
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                body = response.read().decode("utf-8")
+            return json.loads(body)
+        except Exception:
+            return {}
 
     def _request(self, endpoint: str, params: dict[str, Any], cycle_id: str | None) -> dict[str, Any] | None:
         path = f"{self.base_url}/{endpoint}"

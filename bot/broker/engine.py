@@ -63,8 +63,21 @@ class BrokerEngine:
             KrakenClient(
                 max_rps=int(config.get("KRAKEN_MAX_RPS", 2)),
                 timeout_seconds=int(config.get("KRAKEN_TIMEOUT_SECONDS", 10)),
+                api_key=str(config.get("KRAKEN_API_KEY", "") or ""),
+                api_secret=str(config.get("KRAKEN_API_SECRET", "") or ""),
             ),
             config=config,
+        )
+        log_event(
+            "EXCHANGE_INIT",
+            module="broker",
+            adapter_class=type(self._adapter).__name__,
+            client_class=type(self._adapter._client).__name__,
+            trading_mode=self._mode,
+            environment=str(config.get("BOT_ENV", "dev")),
+            has_api_key=bool(str(config.get("KRAKEN_API_KEY", "")).strip()),
+            has_api_secret=bool(str(config.get("KRAKEN_API_SECRET", "")).strip()),
+            private_balance_capable=hasattr(self._adapter._client, "request_private"),
         )
 
     def validate_startup(self) -> None:
@@ -324,6 +337,7 @@ class BrokerEngine:
                 "balance_call_ok": info.get("balance_call_ok"),
                 "last_balance_error": info.get("last_balance_error"),
                 "balances": dict(info.get("balances", {})),
+                "balance_result_empty": bool(info.get("balance_result_empty", False)),
             }
         return {
             "api_key_present": api_key_present,
@@ -334,6 +348,7 @@ class BrokerEngine:
             "balance_call_ok": None,
             "last_balance_error": None,
             "balances": {},
+            "balance_result_empty": False,
         }
 
     def get_ticker_price(self, *, pair: str, cycle_id: str) -> float:

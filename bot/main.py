@@ -197,6 +197,7 @@ def main() -> int:
     balance_call_attempted = bool(auth_state.get("balance_call_attempted", False))
     balance_call_ok = auth_state.get("balance_call_ok")  # True / False / None
     last_balance_error = auth_state.get("last_balance_error")
+    balance_result_empty = bool(auth_state.get("balance_result_empty", False))
 
     # Use balances captured during the preflight Balance call when successful;
     # fall back to broker get_balances() for non-LIVE modes (returns {} there).
@@ -232,6 +233,7 @@ def main() -> int:
         core_ready=core_ready,
         balance_call_attempted=balance_call_attempted,
         balance_call_ok=balance_call_ok,
+        balance_empty_response=balance_result_empty,
     )
 
     log_event(
@@ -259,7 +261,10 @@ def main() -> int:
             "notional_usd": capital_snapshot.notional_usd,
             "dust_usd": capital_snapshot.dust_usd,
         },
-        capital_state={"risk_halt": False, "halt_reason": ""},
+        capital_state={
+            "risk_halt": bool(fail_reasons),
+            "halt_reason": fail_reasons[0] if fail_reasons else "",
+        },
         preflight_status=preflight_status,
         fail_reasons=fail_reasons,
     )
@@ -282,8 +287,8 @@ def main() -> int:
         if trading_mode == "LIVE":
             log_event("PREFLIGHT_FAILED", level="WARNING", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"reasons": fail_reasons}), reasons=fail_reasons)
         _BALANCE_HALT_REASONS = {
-            "NO_API_CREDS", "AUTH_FAILED", "BALANCE_CALL_FAILED",
-            "CASH_KEY_MISSING", "CASH_BALANCE_ZERO", "EQUITY_ZERO",
+            "NO_API_CREDS", "AUTH_FAILED", "BALANCE_EMPTY_RESPONSE",
+            "BALANCE_CALL_FAILED", "CASH_KEY_MISSING", "CASH_BALANCE_ZERO", "EQUITY_ZERO",
         }
         halt_reason = (
             "BALANCE_UNAVAILABLE"

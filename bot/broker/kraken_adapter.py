@@ -135,38 +135,64 @@ class KrakenBrokerAdapter:
         try:
             response = self._safe_private_call("Balance", {})
             latency_ms = int((self._monotonic() - t0) * 1000)
+
+            # ── Parse response structure ─────────────────────────────────────
             errors = (
                 list(response.get("error", []))
                 if isinstance(response, dict) and isinstance(response.get("error", []), list)
                 else []
             )
-            result_raw = response.get("result", {}) if isinstance(response, dict) else {}
+            has_result_key = isinstance(response, dict) and "result" in response
+            result_raw = response.get("result", None) if isinstance(response, dict) else None
+
+            if errors:
+                parse_reason = "API_ERROR"
+            elif not has_result_key:
+                parse_reason = "BALANCE_RESULT_MISSING"
+            elif not isinstance(result_raw, dict):
+                parse_reason = "BALANCE_RESULT_INVALID"
+            elif not result_raw:
+                parse_reason = "BALANCE_RESULT_EMPTY"
+            else:
+                parse_reason = "OK"
+
             balances = (
                 {str(k).upper(): _norm8(v)
                  for k, v in sorted(result_raw.items(), key=lambda item: str(item[0]))}
                 if isinstance(result_raw, dict) else {}
             )
-            if errors:
-                last_balance_error = "|".join(str(e) for e in errors)[:160]
+
+            if parse_reason != "OK":
+                last_balance_error = (
+                    "|".join(str(e) for e in errors)[:160] if errors else parse_reason
+                )
                 log_event("EXCHANGE_RESPONSE", module="exchange", cycle_id=cycle_id,
                           endpoint="Balance", status="error", latency_ms=latency_ms,
-                          attempt=1, error=last_balance_error)
+                          attempt=1, parse_reason=parse_reason,
+                          error=last_balance_error, keys_count=0)
                 out: dict[str, Any] = {
-                    "balances": balances, "auth_ok": False,
+                    "balances": {},
+                    "auth_ok": False if errors else None,
                     "last_auth_error": last_balance_error,
                     "balance_call_attempted": True, "balance_call_ok": False,
                     "last_balance_error": last_balance_error,
+                    "balance_result_empty": parse_reason in {
+                        "BALANCE_RESULT_EMPTY", "BALANCE_RESULT_MISSING",
+                    },
                 }
             else:
+                top_keys = sorted(balances.keys())[:3]
                 log_event("EXCHANGE_RESPONSE", module="exchange", cycle_id=cycle_id,
                           endpoint="Balance", status="ok", latency_ms=latency_ms,
-                          attempt=1, keys_count=len(balances))
+                          attempt=1, parse_reason="OK",
+                          keys_count=len(balances), top_keys_sample=top_keys)
                 out = {
                     "balances": balances,
-                    "auth_ok": True if isinstance(response, dict) else None,
+                    "auth_ok": True,
                     "last_auth_error": None,
                     "balance_call_attempted": True, "balance_call_ok": True,
                     "last_balance_error": None,
+                    "balance_result_empty": False,
                 }
             self._balance_last_result = dict(out)
             return out

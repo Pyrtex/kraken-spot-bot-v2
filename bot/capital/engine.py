@@ -22,6 +22,7 @@ class CapitalAllocationEngine:
         self._last_exposure_ratio = 0.0
         self._risk_halt = False
         self._equity_initialized: bool = False
+        self._last_preflight_cycle_id: str = ""
 
     def export_state(self) -> dict[str, Any]:
         return {
@@ -29,6 +30,7 @@ class CapitalAllocationEngine:
             "last_exposure_ratio": self._last_exposure_ratio,
             "risk_halt": self._risk_halt,
             "equity_initialized": self._equity_initialized,
+            "last_preflight_cycle_id": self._last_preflight_cycle_id,
         }
 
     def restore_state(self, state: dict[str, Any]) -> None:
@@ -36,6 +38,7 @@ class CapitalAllocationEngine:
         self._last_exposure_ratio = round(float(state.get("last_exposure_ratio", 0.0)), 8)
         self._risk_halt = bool(state.get("risk_halt", False))
         self._equity_initialized = bool(state.get("equity_initialized", False))
+        self._last_preflight_cycle_id = str(state.get("last_preflight_cycle_id", ""))
 
 
     def handle_performance_metrics_event(self, event: BaseEvent) -> list[BaseEvent]:
@@ -137,13 +140,15 @@ class CapitalAllocationEngine:
                 notional_usd = round(final_notional, 8)
                 sized_quantity = logical_target
 
-        log_event(
-            "CAPITAL_PREFLIGHT", module="capital", cycle_id=cycle_id,
-            snapshot_hash=snapshot_hash,
-            equity_usd=self._last_equity,
-            equity_initialized=self._equity_initialized,
-            missing_fields=[] if self._equity_initialized else ["equity"],
-        )
+        if cycle_id != self._last_preflight_cycle_id:
+            self._last_preflight_cycle_id = cycle_id
+            log_event(
+                "CAPITAL_PREFLIGHT", module="capital", cycle_id=cycle_id,
+                snapshot_hash=snapshot_hash,
+                equity_usd=self._last_equity,
+                equity_initialized=self._equity_initialized,
+                missing_fields=[] if self._equity_initialized else ["equity"],
+            )
 
         sized = SizedOrderIntent(
             cycle_id=cycle_id,
