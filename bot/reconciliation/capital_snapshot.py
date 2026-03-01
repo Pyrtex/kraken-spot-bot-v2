@@ -62,11 +62,20 @@ def evaluate_preflight(
     require_creds: bool,
     min_cash_usd: float,
     core_ready: bool,
+    balance_call_attempted: bool = False,
+    balance_call_ok: bool | None = None,
+    balance_empty_response: bool = False,
 ) -> tuple[str, list[str]]:
     ordered: list[tuple[str, bool]] = [
         ("NO_API_CREDS", require_creds and ((not api_key_present) or (not api_secret_present))),
         ("AUTH_FAILED", require_auth and (auth_ok is False)),
-        ("CASH_KEY_MISSING", snapshot.cash_key_resolved is None),
+        # BALANCE_EMPTY_RESPONSE: call returned valid JSON but result was empty/missing
+        # (distinct from auth failure or transport error)
+        ("BALANCE_EMPTY_RESPONSE", balance_call_attempted and balance_empty_response),
+        # BALANCE_CALL_FAILED: API error or exception — mutually exclusive with BALANCE_EMPTY_RESPONSE
+        ("BALANCE_CALL_FAILED", balance_call_attempted and balance_call_ok is False and not balance_empty_response),
+        # CASH_KEY_MISSING: only when balance was successfully fetched but no USD key found
+        ("CASH_KEY_MISSING", balance_call_attempted and balance_call_ok is True and snapshot.cash_key_resolved is None),
         ("CASH_BALANCE_ZERO", snapshot.cash_available_usd <= 0.0),
         ("EQUITY_ZERO", snapshot.total_equity_usd <= 0.0),
         ("MARKET_DATA_UNAVAILABLE", snapshot.market_data_unavailable),

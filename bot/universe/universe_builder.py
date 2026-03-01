@@ -7,6 +7,36 @@ from typing import Any
 from ..telemetry.logger import compute_snapshot_hash, log_event
 from .clusters import cluster_for_symbol
 
+# Alias maps for Kraken-specific asset name normalization (used for matching only)
+_BASE_ALIAS: dict[str, str] = {"XBT": "BTC"}
+_QUOTE_ALIAS: dict[str, str] = {"ZUSD": "USD"}
+
+
+def _normalize_quote(q: str) -> str:
+    """Normalize a Kraken quote code to its canonical form (e.g. ZUSD -> USD)."""
+    return _QUOTE_ALIAS.get(q.upper().strip(), q.upper().strip())
+
+
+def _canonical_symbol(*, wsname: str, altname: str) -> str:
+    """Derive canonical pair code (e.g. BTCUSD) from Kraken wsname/altname.
+
+    Used ONLY for core pair matching and logging — never replaces the pair key
+    returned in universe output.
+    """
+    if "/" in wsname:
+        parts = wsname.split("/", 1)
+        base = parts[0].strip()
+        quote_part = parts[1].split(".", 1)[0].strip()
+        canon_base = _BASE_ALIAS.get(base, base)
+        canon_quote = _QUOTE_ALIAS.get(quote_part, quote_part)
+        if canon_base and canon_quote:
+            return (canon_base + canon_quote).upper()
+    s = altname.upper()
+    for k, v in _BASE_ALIAS.items():
+        if s.startswith(k) and len(s) > len(k):
+            return (v + s[len(k):]).upper()
+    return s
+
 
 def build_universe(
     asset_pairs: dict[str, Any],
@@ -27,6 +57,8 @@ def build_universe(
     cores = [c.upper() for c in (core_pairs or [])]
 
     symbols: list[str] = []
+    # Maps kept altname -> canonical symbol (for core matching only)
+    pair_canonical_map: dict[str, str] = {}
     removed_by_rule_counts: dict[str, int] = defaultdict(int)
     sample_removed: dict[str, list[str]] = defaultdict(list)
 
@@ -50,6 +82,7 @@ def build_universe(
         )
         if keep:
             symbols.append(symbol)
+            pair_canonical_map[symbol] = _canonical_symbol(wsname=wsname, altname=symbol)
         else:
             removed_by_rule_counts[reason] += 1
             if len(sample_removed[reason]) < 5:
@@ -82,10 +115,14 @@ def build_universe(
         allowlist=sorted(allowlist),
         denylist=sorted(denylist),
         allow_digit_prefix=allow_digit_prefix,
+        quote_normalization_applied=True,
+        quote_normalization_map={"ZUSD": "USD"},
     )
 
+    # Core matching uses canonical symbols so XBT/ZUSD variants map to BTCUSD etc.
+    canonical_codes = set(pair_canonical_map.values())
     for core in sorted(set(cores)):
-        if core not in symbols:
+        if core not in canonical_codes:
             log_event(
                 "UNIVERSE_CORE_MISSING",
                 level="CRITICAL",
@@ -138,12 +175,10 @@ def _keep_symbol(
 
     alt = str(info.get("altname", symbol)).upper()
     quote = _extract_quote(info=info, symbol=alt, wsname=wsname)
+    norm_quote = _normalize_quote(quote)
 
-    if quote not in allowed_quotes and symbol not in allowlist:
+    if quote not in allowed_quotes and norm_quote not in allowed_quotes and symbol not in allowlist:
         return False, "quote"
-
-    if (symbol.endswith("ZUSD") or quote == "ZUSD") and symbol not in allowlist:
-        return False, "zusd_quote"
 
     if "USDT" in symbol or "USDT" in wsname:
         return False, "usdt"

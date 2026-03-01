@@ -10,6 +10,7 @@ from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
 from .broker import BrokerEngine
+from .broker.errors import BalanceUnavailable
 from .oms import OMSEngine
 from .equity import EquityEngine
 from .mtm import MTMEngine
@@ -189,9 +190,33 @@ def main() -> int:
             "STARTUP_FAILFAST_ON_PREFLIGHT_FAIL=true",
         ]
 
-    auth_state = broker_engine.get_auth_state(cycle_id=startup_cycle_id)
-    balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+    # Always attempt Balance fetch when TRADING_MODE is LIVE/LIVE_STRICT so
+    # CAPITAL_PREFLIGHT has accurate balance diagnostics regardless of universe state.
+    force_balance = trading_mode in {"LIVE", "LIVE_STRICT"}
+    auth_state = broker_engine.get_auth_state(cycle_id=startup_cycle_id, force_balance_call=force_balance)
+    balance_call_attempted = bool(auth_state.get("balance_call_attempted", False))
+    balance_call_ok = auth_state.get("balance_call_ok")  # True / False / None
+    last_balance_error = auth_state.get("last_balance_error")
+    balance_result_empty = bool(auth_state.get("balance_result_empty", False))
+
+    # Use balances captured during the preflight Balance call when successful;
+    # fall back to broker get_balances() for non-LIVE modes (returns {} there).
+    if balance_call_attempted and balance_call_ok:
+        balances: dict[str, float] = dict(auth_state.get("balances", {}))
+    else:
+        try:
+            balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+        except BalanceUnavailable as exc:
+            log_event(
+                "STARTUP_BALANCE_UNAVAILABLE", level="WARNING", module="main",
+                cycle_id=startup_cycle_id,
+                reason_code=exc.reason,
+                details=exc.details[:120],
+            )
+            balances = {}
+
     capital_snapshot = compute_capital_snapshot(exchange_balances=balances, config=config)
+    balance_keys_sample = list(balances.keys())[:5]
     required_cores = {str(p).upper() for p in list(config.require("CORE_PAIRS"))}
     core_ready = bool(config.get("STARTUP_ALLOW_CORE_EMPTY", False)) or required_cores.issubset(set(rotation.get("core", [])))
     min_cash = round(float(config.get("STARTUP_PREFLIGHT_MIN_CASH_USD", config.get("STARTUP_BOOTSTRAP_MIN_CASH_USD", 10.0))), 8)
@@ -206,6 +231,9 @@ def main() -> int:
         require_creds=trading_mode in {"LIVE", "LIVE_STRICT"},
         min_cash_usd=min_cash,
         core_ready=core_ready,
+        balance_call_attempted=balance_call_attempted,
+        balance_call_ok=balance_call_ok,
+        balance_empty_response=balance_result_empty,
     )
 
     log_event(
@@ -220,6 +248,10 @@ def main() -> int:
         api_secret_present=bool(auth_state.get("api_secret_present", False)),
         auth_ok=("unknown" if auth_state.get("auth_ok") is None else bool(auth_state.get("auth_ok"))),
         last_auth_error=auth_state.get("last_auth_error"),
+        balance_call_attempted=balance_call_attempted,
+        balance_call_ok=(balance_call_ok if balance_call_attempted else None),
+        last_balance_error=last_balance_error,
+        balance_keys_sample=balance_keys_sample,
         cash_key_resolved=capital_snapshot.cash_key_resolved,
         cash_key_candidates=capital_snapshot.cash_key_candidates,
         cash_key_reason=capital_snapshot.cash_key_reason,
@@ -229,7 +261,10 @@ def main() -> int:
             "notional_usd": capital_snapshot.notional_usd,
             "dust_usd": capital_snapshot.dust_usd,
         },
-        capital_state={"risk_halt": False, "halt_reason": ""},
+        capital_state={
+            "risk_halt": bool(fail_reasons),
+            "halt_reason": fail_reasons[0] if fail_reasons else "",
+        },
         preflight_status=preflight_status,
         fail_reasons=fail_reasons,
     )
@@ -251,7 +286,20 @@ def main() -> int:
             return 2
         if trading_mode == "LIVE":
             log_event("PREFLIGHT_FAILED", level="WARNING", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"reasons": fail_reasons}), reasons=fail_reasons)
-        global_state_ref.apply(trading_enabled=False, halt_reason="CAPITAL", snapshot_hash=compute_snapshot_hash({"reason": "preflight_fail", "reasons": fail_reasons}))
+        _BALANCE_HALT_REASONS = {
+            "NO_API_CREDS", "AUTH_FAILED", "BALANCE_EMPTY_RESPONSE",
+            "BALANCE_CALL_FAILED", "CASH_KEY_MISSING", "CASH_BALANCE_ZERO", "EQUITY_ZERO",
+        }
+        halt_reason = (
+            "BALANCE_UNAVAILABLE"
+            if any(r in _BALANCE_HALT_REASONS for r in fail_reasons)
+            else "CAPITAL"
+        )
+        global_state_ref.apply(
+            trading_enabled=False,
+            halt_reason=halt_reason,
+            snapshot_hash=compute_snapshot_hash({"reason": halt_reason, "reasons": fail_reasons}),
+        )
 
     if bool(config.get("STARTUP_BOOTSTRAP_ENABLE", False)) and (not bool(config.require("DRY_RUN"))):
         bootstrap_payload = {"pairs": pairs, "mode": "LIVE"}
@@ -370,32 +418,8 @@ def main() -> int:
             sleep_for = max(0, next_tick - int(time.time()))
             time.sleep(sleep_for)
 
-from .config import BotConfig
-from .telemetry.logging import build_bootstrap_event, configure_logger
-
-
-def main() -> int:
-    config = BotConfig.from_sources()
-    logger = configure_logger(level=config.log_level)
-
-    bootstrap = build_bootstrap_event(
-        environment=config.environment,
-        payload={
-            "exchange": config.exchange,
-            "base_currency": config.base_currency,
-            "quote_currency": config.quote_currency,
-        },
-    )
-
-    logger.info(
-        "ENV_BOOTSTRAP",
-        extra={
-            "event": bootstrap.event,
-            "environment": bootstrap.environment,
-            "payload": bootstrap.payload,
-        },
-    )
     return 0
+
 
 
 if __name__ == "__main__":

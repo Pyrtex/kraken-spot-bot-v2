@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import asdict
 from typing import Any
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from ..events.base import BaseEvent
 from ..events.types import BROKER_ORDER_EVENT, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
+from .errors import BalanceUnavailable
 from .exec_sim import ExecSimConfig, simulate_dry_run
 from .kraken_adapter import KrakenBrokerAdapter
 from .models import BrokerFill, BrokerOrder, BrokerResult
@@ -17,6 +19,9 @@ from ..global_state.state import GlobalTradingStateRef
 
 
 _REQUIRED_LIVE_TOKEN = "I_UNDERSTAND_LIVE_TRADING"
+
+_BALANCE_CACHE_MAX = 5    # max distinct cycle_ids retained in LRU cycle cache
+_BALANCE_TTL_S    = 0.8   # seconds: time-based backstop across different cycle_ids
 
 
 class BrokerEngine:
@@ -33,6 +38,12 @@ class BrokerEngine:
         self._last_reference_prices: dict[str, float] = {}
         self._idempotency_enabled = bool(config.get("KRAKEN_IDEMPOTENCY_ENABLE", True))
         self._idempotency_store: dict[str, dict[str, Any]] = {}
+
+        self._balance_cache: dict[str, dict[str, float]] = {}
+        self._balance_cache_keys: list[str] = []
+        self._balance_last_ts: float = 0.0
+        self._balance_last_copy: dict[str, float] = {}
+        self._balance_dirty: bool = False
 
         self._exec_sim_cfg = ExecSimConfig(
             enable=bool(config.get("EXEC_SIM_ENABLE", True)),
@@ -52,8 +63,21 @@ class BrokerEngine:
             KrakenClient(
                 max_rps=int(config.get("KRAKEN_MAX_RPS", 2)),
                 timeout_seconds=int(config.get("KRAKEN_TIMEOUT_SECONDS", 10)),
+                api_key=str(config.get("KRAKEN_API_KEY", "") or ""),
+                api_secret=str(config.get("KRAKEN_API_SECRET", "") or ""),
             ),
             config=config,
+        )
+        log_event(
+            "EXCHANGE_INIT",
+            module="broker",
+            adapter_class=type(self._adapter).__name__,
+            client_class=type(self._adapter._client).__name__,
+            trading_mode=self._mode,
+            environment=str(config.get("BOT_ENV", "dev")),
+            has_api_key=bool(str(config.get("KRAKEN_API_KEY", "")).strip()),
+            has_api_secret=bool(str(config.get("KRAKEN_API_SECRET", "")).strip()),
+            private_balance_capable=hasattr(self._adapter._client, "request_private"),
         )
 
     def validate_startup(self) -> None:
@@ -188,7 +212,94 @@ class BrokerEngine:
     def get_balances(self, *, cycle_id: str) -> dict[str, float]:
         if self._mode != "LIVE":
             return {}
-        return self._adapter.get_balances(cycle_id=cycle_id)
+
+        # Layer 1 — per-cycle dedup: same cycle_id called multiple times in one event batch
+        if cycle_id in self._balance_cache:
+            log_event("BALANCE_CYCLE_CACHE_HIT", module="broker", cycle_id=cycle_id)
+            return dict(self._balance_cache[cycle_id])
+
+        # Layer 2 — TTL backstop: different cycle_ids arriving faster than TTL window
+        now = time.monotonic()
+        if (
+            not self._balance_dirty
+            and self._balance_last_ts > 0.0
+            and (now - self._balance_last_ts) < _BALANCE_TTL_S
+        ):
+            log_event("BALANCE_TTL_CACHE_HIT", module="broker", cycle_id=cycle_id,
+                      age_ms=int((now - self._balance_last_ts) * 1000))
+            self._balance_cache[cycle_id] = dict(self._balance_last_copy)
+            self._balance_cache_keys.append(cycle_id)
+            if len(self._balance_cache_keys) > _BALANCE_CACHE_MAX:
+                evict = self._balance_cache_keys.pop(0)
+                self._balance_cache.pop(evict, None)
+            return dict(self._balance_last_copy)
+
+        # Cache miss — real adapter call with metadata check
+        log_event("BALANCE_FETCH_START", module="broker", cycle_id=cycle_id,
+                  exchange="kraken", mode=self._mode)
+        try:
+            if hasattr(self._adapter, "get_balances_with_meta"):
+                meta = self._adapter.get_balances_with_meta(cycle_id=cycle_id)
+                if not meta.get("balance_call_ok", False):
+                    auth_ok = meta.get("auth_ok")
+                    raw_error = str(meta.get("last_balance_error", "unknown"))
+                    reason = (
+                        BalanceUnavailable.REASON_AUTH
+                        if auth_ok is False
+                        else BalanceUnavailable.REASON_TRANSPORT
+                    )
+                    log_event(
+                        "BALANCE_FETCH_FAILED", module="broker", cycle_id=cycle_id,
+                        reason_code=reason,
+                        error_class="KrakenAPIError",
+                        message_sanitized=raw_error[:120],
+                    )
+                    raise BalanceUnavailable(reason=reason, details=raw_error[:120])
+                result = dict(meta.get("balances", {}))
+            else:
+                # Legacy adapter: no rich metadata
+                result = self._adapter.get_balances(cycle_id=cycle_id)
+                if not result:
+                    log_event("BALANCE_FETCH_SUSPECT_EMPTY", module="broker", cycle_id=cycle_id)
+                    # Do not raise; allow preflight to detect deterministically
+        except BalanceUnavailable:
+            raise   # propagate typed error; do not swallow
+        except Exception as exc:
+            raw_error = str(exc)[:120]
+            log_event(
+                "BALANCE_FETCH_FAILED", module="broker", cycle_id=cycle_id,
+                reason_code=BalanceUnavailable.REASON_TRANSPORT,
+                error_class=type(exc).__name__,
+                message_sanitized=raw_error,
+            )
+            raise BalanceUnavailable(
+                reason=BalanceUnavailable.REASON_TRANSPORT, details=raw_error
+            )
+
+        # BALANCE_FETCH_OK only when result is non-empty (A5)
+        if result:
+            log_event(
+                "BALANCE_FETCH_OK", module="broker", cycle_id=cycle_id,
+                assets_count=len(result),
+                has_cash=("ZUSD" in result or "USD" in result),
+                cash_key=next((k for k in ("ZUSD", "USD") if k in result), None),
+                source_endpoint="Balance",
+            )
+
+        self._balance_cache[cycle_id] = dict(result)
+        self._balance_cache_keys.append(cycle_id)
+        if len(self._balance_cache_keys) > _BALANCE_CACHE_MAX:
+            evict = self._balance_cache_keys.pop(0)
+            self._balance_cache.pop(evict, None)
+        self._balance_last_ts = time.monotonic()
+        self._balance_last_copy = dict(result)
+        self._balance_dirty = False
+        return dict(result)
+
+    def invalidate_balance_cache(self, *, reason: str | None = None) -> None:
+        """Force the next get_balances() call to bypass the TTL cache."""
+        self._balance_dirty = True
+        log_event("BALANCE_CACHE_INVALIDATED", module="broker", reason=reason)
 
     def get_open_orders(self, *, cycle_id: str) -> list[dict[str, Any]]:
         if self._mode != "LIVE":
@@ -201,11 +312,20 @@ class BrokerEngine:
         return self._adapter.get_trades(cycle_id=cycle_id)
 
 
-    def get_auth_state(self, *, cycle_id: str) -> dict[str, Any]:
+    def get_auth_state(self, *, cycle_id: str, force_balance_call: bool = False) -> dict[str, Any]:
         api_key_present = bool(str(self._config.get("KRAKEN_API_KEY", "")).strip())
         api_secret_present = bool(str(self._config.get("KRAKEN_API_SECRET", "")).strip())
-        if self._mode != "LIVE":
-            return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+        if self._mode != "LIVE" and not force_balance_call:
+            return {
+                "api_key_present": api_key_present,
+                "api_secret_present": api_secret_present,
+                "auth_ok": None,
+                "last_auth_error": None,
+                "balance_call_attempted": False,
+                "balance_call_ok": None,
+                "last_balance_error": None,
+                "balances": {},
+            }
         if hasattr(self._adapter, "get_balances_with_meta"):
             info = dict(self._adapter.get_balances_with_meta(cycle_id=cycle_id))
             return {
@@ -213,8 +333,23 @@ class BrokerEngine:
                 "api_secret_present": api_secret_present,
                 "auth_ok": info.get("auth_ok"),
                 "last_auth_error": info.get("last_auth_error"),
+                "balance_call_attempted": bool(info.get("balance_call_attempted", True)),
+                "balance_call_ok": info.get("balance_call_ok"),
+                "last_balance_error": info.get("last_balance_error"),
+                "balances": dict(info.get("balances", {})),
+                "balance_result_empty": bool(info.get("balance_result_empty", False)),
             }
-        return {"api_key_present": api_key_present, "api_secret_present": api_secret_present, "auth_ok": None, "last_auth_error": None}
+        return {
+            "api_key_present": api_key_present,
+            "api_secret_present": api_secret_present,
+            "auth_ok": None,
+            "last_auth_error": None,
+            "balance_call_attempted": False,
+            "balance_call_ok": None,
+            "last_balance_error": None,
+            "balances": {},
+            "balance_result_empty": False,
+        }
 
     def get_ticker_price(self, *, pair: str, cycle_id: str) -> float:
         if self._mode != "LIVE":
@@ -348,4 +483,6 @@ class BrokerEngine:
 
         snapshot_hash = compute_snapshot_hash({"order": asdict(order), "fills": [asdict(fill) for fill in fills], "cycle_id": cycle_id, "cluster": cluster, "status": status, "txids": txids})
         result = BrokerResult(ok=status in {"SUBMITTED", "OPEN", "CANCELED", "DUPLICATE_SUPPRESSED", "FILLED"}, mode="LIVE", order=order, fills=fills, error_code=response.get("error_code"), error_message=response.get("error_detail"), snapshot_hash=snapshot_hash, cycle_id=cycle_id, cluster=cluster)
+        if result.ok:
+            self.invalidate_balance_cache(reason="order_executed")
         return {"result": result, "status": status, "txids": txids, "error_detail": response.get("error_detail")}

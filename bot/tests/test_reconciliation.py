@@ -68,7 +68,7 @@ def _engine_with_adapter(balances: dict[str, float]) -> ReconciliationEngine:
 
 def test_exchange_truth_normalizes_zusd_to_usd():
     engine = _engine_with_adapter({"ZUSD": 1000.0})
-    balances, _, _, _ = engine._exchange_truth("c-test")
+    balances, _, _, _, _ = engine._exchange_truth("c-test")
     assert balances["USD"] == 1000.0
 
 
