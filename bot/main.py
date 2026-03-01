@@ -10,6 +10,7 @@ from .scheduler.mtf_scheduler import MTFScheduler
 from .portfolio import PortfolioEngine
 from .risk import RiskEngine
 from .broker import BrokerEngine
+from .broker.errors import BalanceUnavailable
 from .oms import OMSEngine
 from .equity import EquityEngine
 from .mtm import MTMEngine
@@ -202,7 +203,16 @@ def main() -> int:
     if balance_call_attempted and balance_call_ok:
         balances: dict[str, float] = dict(auth_state.get("balances", {}))
     else:
-        balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+        try:
+            balances = broker_engine.get_balances(cycle_id=startup_cycle_id)
+        except BalanceUnavailable as exc:
+            log_event(
+                "STARTUP_BALANCE_UNAVAILABLE", level="WARNING", module="main",
+                cycle_id=startup_cycle_id,
+                reason_code=exc.reason,
+                details=exc.details[:120],
+            )
+            balances = {}
 
     capital_snapshot = compute_capital_snapshot(exchange_balances=balances, config=config)
     balance_keys_sample = list(balances.keys())[:5]
@@ -271,7 +281,20 @@ def main() -> int:
             return 2
         if trading_mode == "LIVE":
             log_event("PREFLIGHT_FAILED", level="WARNING", module="main", cycle_id=startup_cycle_id, snapshot_hash=compute_snapshot_hash({"reasons": fail_reasons}), reasons=fail_reasons)
-        global_state_ref.apply(trading_enabled=False, halt_reason="CAPITAL", snapshot_hash=compute_snapshot_hash({"reason": "preflight_fail", "reasons": fail_reasons}))
+        _BALANCE_HALT_REASONS = {
+            "NO_API_CREDS", "AUTH_FAILED", "BALANCE_CALL_FAILED",
+            "CASH_KEY_MISSING", "CASH_BALANCE_ZERO", "EQUITY_ZERO",
+        }
+        halt_reason = (
+            "BALANCE_UNAVAILABLE"
+            if any(r in _BALANCE_HALT_REASONS for r in fail_reasons)
+            else "CAPITAL"
+        )
+        global_state_ref.apply(
+            trading_enabled=False,
+            halt_reason=halt_reason,
+            snapshot_hash=compute_snapshot_hash({"reason": halt_reason, "reasons": fail_reasons}),
+        )
 
     if bool(config.get("STARTUP_BOOTSTRAP_ENABLE", False)) and (not bool(config.require("DRY_RUN"))):
         bootstrap_payload = {"pairs": pairs, "mode": "LIVE"}

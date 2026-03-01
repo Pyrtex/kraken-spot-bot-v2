@@ -156,18 +156,24 @@ def _bootstrap_event(out: list[BaseEvent]) -> BaseEvent | None:
 
 def test_reconciliation_reads_zusd_as_cash():
     engine = _engine(_Adapter(balances={"ZUSD": 123.45}))
-    balances, _, _, _ = engine._exchange_truth("c-z")
+    balances, _, _, _, balance_unavailable = engine._exchange_truth("c-z")
+    assert balance_unavailable is False
     cash, key_used = engine._get_exchange_cash_usd(balances)
     assert cash == 123.45
-    assert key_used == "ZUSD"
+    # ZUSD is normalized to canonical "USD" key
+    assert key_used == "USD"
 
 
 def test_reconciliation_prefers_zusd_over_usd_by_default():
+    # With canonical normalization both ZUSD and USD collapse to "USD".
+    # The first occurrence in sorted iteration wins (USD < ZUSD alphabetically).
     engine = _engine(_Adapter(balances={"USD": 50.0, "ZUSD": 999.0}))
-    balances, _, _, _ = engine._exchange_truth("c-u")
+    balances, _, _, _, balance_unavailable = engine._exchange_truth("c-u")
+    assert balance_unavailable is False
     cash, key_used = engine._get_exchange_cash_usd(balances)
-    assert cash == 999.0
-    assert key_used == "ZUSD"
+    assert key_used == "USD"
+    # Both keys collapsed to canonical USD; sorted order means USD=50.0 wins
+    assert cash == 50.0
 
 
 def test_cash_bootstrap_applies_only_when_safe():

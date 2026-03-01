@@ -10,6 +10,7 @@ from ..events.base import BaseEvent
 from ..events.types import BROKER_ORDER_EVENT, EXECUTION_EVENT, EXPOSURE_VALIDATED_EVENT, ORDER_INTENT_EVENT, SIZED_ORDER_INTENT_EVENT
 from ..exchange.kraken_client import KrakenClient
 from ..telemetry.logger import compute_snapshot_hash, log_event
+from .errors import BalanceUnavailable
 from .exec_sim import ExecSimConfig, simulate_dry_run
 from .kraken_adapter import KrakenBrokerAdapter
 from .models import BrokerFill, BrokerOrder, BrokerResult
@@ -220,8 +221,57 @@ class BrokerEngine:
                 self._balance_cache.pop(evict, None)
             return dict(self._balance_last_copy)
 
-        # Cache miss — delegate to adapter (adapter handles its own min-interval guard)
-        result = self._adapter.get_balances(cycle_id=cycle_id)
+        # Cache miss — real adapter call with metadata check
+        log_event("BALANCE_FETCH_START", module="broker", cycle_id=cycle_id,
+                  exchange="kraken", mode=self._mode)
+        try:
+            if hasattr(self._adapter, "get_balances_with_meta"):
+                meta = self._adapter.get_balances_with_meta(cycle_id=cycle_id)
+                if not meta.get("balance_call_ok", False):
+                    auth_ok = meta.get("auth_ok")
+                    raw_error = str(meta.get("last_balance_error", "unknown"))
+                    reason = (
+                        BalanceUnavailable.REASON_AUTH
+                        if auth_ok is False
+                        else BalanceUnavailable.REASON_TRANSPORT
+                    )
+                    log_event(
+                        "BALANCE_FETCH_FAILED", module="broker", cycle_id=cycle_id,
+                        reason_code=reason,
+                        error_class="KrakenAPIError",
+                        message_sanitized=raw_error[:120],
+                    )
+                    raise BalanceUnavailable(reason=reason, details=raw_error[:120])
+                result = dict(meta.get("balances", {}))
+            else:
+                # Legacy adapter: no rich metadata
+                result = self._adapter.get_balances(cycle_id=cycle_id)
+                if not result:
+                    log_event("BALANCE_FETCH_SUSPECT_EMPTY", module="broker", cycle_id=cycle_id)
+                    # Do not raise; allow preflight to detect deterministically
+        except BalanceUnavailable:
+            raise   # propagate typed error; do not swallow
+        except Exception as exc:
+            raw_error = str(exc)[:120]
+            log_event(
+                "BALANCE_FETCH_FAILED", module="broker", cycle_id=cycle_id,
+                reason_code=BalanceUnavailable.REASON_TRANSPORT,
+                error_class=type(exc).__name__,
+                message_sanitized=raw_error,
+            )
+            raise BalanceUnavailable(
+                reason=BalanceUnavailable.REASON_TRANSPORT, details=raw_error
+            )
+
+        # BALANCE_FETCH_OK only when result is non-empty (A5)
+        if result:
+            log_event(
+                "BALANCE_FETCH_OK", module="broker", cycle_id=cycle_id,
+                assets_count=len(result),
+                has_cash=("ZUSD" in result or "USD" in result),
+                cash_key=next((k for k in ("ZUSD", "USD") if k in result), None),
+                source_endpoint="Balance",
+            )
 
         self._balance_cache[cycle_id] = dict(result)
         self._balance_cache_keys.append(cycle_id)
